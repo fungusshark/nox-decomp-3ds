@@ -129,9 +129,10 @@ static void aim_friction_cb(int dr, int userdata)
     if (obj_flags & 0x8000u)
         return;
 
-    /* Reject out-of-range drawables BEFORE calling any engine helpers (LOS/team/invis) */
+    /* Reject out-of-range drawables BEFORE calling any engine helpers (LOS/team/invis).
+     * Target the base of the character (center of selection highlight circle / hitbox). */
     tx = nox_read_s32(base + 12);
-    ty = nox_read_s32(base + 16) - (int)nox_read_s16(base + 104) - 12;
+    ty = nox_read_s32(base + 16) - (int)nox_read_s16(base + 104);
     dx = (float)(tx - ctx->reticle_wx);
     dy = (float)(ty - ctx->reticle_wy);
     d2 = dx * dx + dy * dy;
@@ -830,6 +831,21 @@ void nox_3ds_input_process_hybrid(void)
             }
 
             float r = g_in.cstick_cfg.close_radius;
+            if (cstick_active) {
+                /* When moving with Circle Pad + aiming with C-Stick, project the
+                 * directional arrow cursor along the C-Stick angle using the
+                 * Circle Pad's magnitude (42..130 px). When stationary, keep the
+                 * close-aim probe at close_radius (24 px) so adjacent interactables
+                 * hover and the hero's facing itself shows aim direction. */
+                float lx = (float)g_in.cpad_x / 156.0f;
+                float ly = -(float)g_in.cpad_y / 156.0f;
+                float lmag = sqrtf(lx * lx + ly * ly);
+                if (lmag > 1.0f) lmag = 1.0f;
+                if (lmag > 0.18f) {
+                    float u = (lmag - 0.18f) / (1.0f - 0.18f);
+                    r = 42.0f + u * 88.0f;
+                }
+            }
             int ax = cx + (int)lrintf(g_aim_dir_x * r);
             int ay = cy + (int)lrintf(g_aim_dir_y * r);
             if (ax < vp_l) ax = vp_l;

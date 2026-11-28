@@ -53121,6 +53121,7 @@ LABEL_24:
 
         if ( do_present && world_mode &&
              (nox_3ds_input_is_ranged_aim_held() ||
+              (nox_3ds_input_is_cstick_or_r_active() && nox_3ds_input_is_cpad_move_active()) ||
               nox_3ds_input_is_touch_move_active() ||
               ((nox_3ds_get_world_cursor_id() != 0 && nox_3ds_get_world_cursor_id() != 14) &&
                !nox_3ds_input_is_bottom_touch_frame())) )
@@ -53136,6 +53137,11 @@ LABEL_24:
           }
           if ( nox_3ds_input_is_ranged_aim_held() && (aim_cid == 0 || aim_cid == 14) )
             aim_cid = 5; /* CursorTarget unless hovering an item or interactable object */
+          else if ( !nox_3ds_input_is_ranged_aim_held() &&
+                    nox_3ds_input_is_cstick_or_r_active() &&
+                    nox_3ds_input_is_cpad_move_active() &&
+                    aim_cid == 0 )
+            aim_cid = 14; /* Directional movement arrow cursor when moving + aiming with C-Stick */
           gm->field_0 = aim_x;
           gm->field_4 = aim_y;
           *(_DWORD *)&byte_5D4594[1097200] = aim_cid;
