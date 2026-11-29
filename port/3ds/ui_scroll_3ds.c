@@ -30,11 +30,14 @@ extern int sub_4A8820(int a1, int a2);
 extern int sub_4A8A20(int a1, int a2);
 extern int sub_4A8EA0(int a1, int a2);
 extern int sub_4A9050(int a1, int a2);
+extern char sub_454120(void);
+extern char sub_453750(void);
 
 #define MAX_SCROLL_SLOTS     64
 #define MAX_PANEL_CHILDREN   64
 #define MAX_PANEL_METAS      24
 #define MAX_MODAL_SNAPS      8
+#define MAX_LB_GROUPS        8
 #define SCROLL_DRAG_THRESH   7
 #define SCROLL_DPAD_STEP     28
 
@@ -97,9 +100,17 @@ typedef struct {
     uint32_t c_draw[MAX_PANEL_CHILDREN];
 } modal_snap_t;
 
+typedef struct {
+    uint32_t *parent;
+    int       col_ids[5];
+    uint8_t   count;
+} lb_group_t;
+
 static scroll_slot_t s_slots[MAX_SCROLL_SLOTS];
 static panel_meta_t  s_panel_metas[MAX_PANEL_METAS];
 static modal_snap_t  s_modal_snaps[MAX_MODAL_SNAPS];
+static lb_group_t    s_lb_groups[MAX_LB_GROUPS];
+static int           s_lb_group_next = 0;
 static uint32_t      s_frame = 1;
 static uint32_t      s_last_interacted_key = 0;
 
@@ -289,18 +300,70 @@ static int apply_listbox_scroll_px(uint32_t *lb, int scroll_px)
     return clamped;
 }
 
+static inline bool valid_u32_ptr(uint32_t p)
+{
+    return p >= 0x00100000u && (p & 3u) == 0u;
+}
+
+static const lb_group_t *find_lb_group(const void *lb)
+{
+    if (!lb)
+        return NULL;
+    const uint32_t *w = (const uint32_t *)lb;
+    uint32_t *parent = valid_u32_ptr(w[99]) ? (uint32_t *)(uintptr_t)w[99] : NULL;
+    int wid = (int)(int32_t)w[0];
+    if (!parent || wid == 0)
+        return NULL;
+    for (int g = 0; g < MAX_LB_GROUPS; ++g) {
+        if (s_lb_groups[g].parent != parent)
+            continue;
+        for (int i = 0; i < s_lb_groups[g].count; ++i) {
+            if (s_lb_groups[g].col_ids[i] == wid)
+                return &s_lb_groups[g];
+        }
+    }
+    return NULL;
+}
+
+static void sync_advserv_checkboxes_for_lb(const uint32_t *lb)
+{
+    if (!lb || !nox_3ds_font_is_enabled())
+        return;
+    int wid = (int)(int32_t)lb[0];
+    if (wid == 1110 || wid == 1112)
+        sub_454120();
+    else if (wid == 1510)
+        sub_453750();
+}
+
 static void apply_slot_scroll(scroll_slot_t *s, int new_scroll_y)
 {
     if (!s)
         return;
 
     if (s->kind == KIND_LISTBOX && s->widget) {
-        int actual = apply_listbox_scroll_px((uint32_t *)s->widget, new_scroll_y);
+        uint32_t *w = (uint32_t *)s->widget;
+        int actual = apply_listbox_scroll_px(w, new_scroll_y);
         s->scroll_y = actual;
-        for (int i = 0; i < s->paired_count; ++i) {
-            if (s->paired[i])
-                apply_listbox_scroll_px((uint32_t *)s->paired[i], actual);
+        const lb_group_t *grp = find_lb_group(w);
+        if (grp && grp->parent) {
+            int wid = (int)(int32_t)w[0];
+            for (int i = 0; i < grp->count; ++i) {
+                if (grp->col_ids[i] == wid) continue;
+                uint32_t *peer = sub_46B0C0(grp->parent, grp->col_ids[i]);
+                if (peer && peer != w) {
+                    apply_listbox_scroll_px(peer, actual);
+                    scroll_slot_t *ps = find_slot(ptr_key(peer));
+                    if (ps) ps->scroll_y = actual;
+                }
+            }
+        } else {
+            for (int i = 0; i < s->paired_count; ++i) {
+                if (s->paired[i])
+                    apply_listbox_scroll_px((uint32_t *)s->paired[i], actual);
+            }
         }
+        sync_advserv_checkboxes_for_lb(w);
     } else if (s->kind == KIND_PANEL && s->widget) {
         int clamped = clamp_scroll(new_scroll_y, s->content_h, s->view_h);
         s->scroll_y = clamped;
@@ -411,6 +474,7 @@ static void add_lb_pair(void *lb, void *other)
         return;
     scroll_slot_t *s = alloc_slot(ptr_key(lb), KIND_LISTBOX);
     s->widget = lb;
+    s->last_frame = s_frame;
     for (int i = 0; i < s->paired_count; ++i) {
         if (s->paired[i] == other)
             return;
@@ -423,11 +487,52 @@ void nox_3ds_ui_scroll_register_listbox_group(void *primary_lb,
                                               void *col1, void *col2,
                                               void *col3, void *col4)
 {
-    void *cols[5] = { primary_lb, col1, col2, col3, col4 };
+    void *raw[5] = { primary_lb, col1, col2, col3, col4 };
+    void *cols[5];
+    int n = 0;
     for (int i = 0; i < 5; ++i) {
-        if (!cols[i]) continue;
-        for (int j = 0; j < 5; ++j) {
-            if (cols[j] && i != j)
+        if (raw[i])
+            cols[n++] = raw[i];
+    }
+    if (n < 2)
+        return;
+
+    /* Persist group by (parent, col_ids[]) independently of s_slots so 16-frame
+     * idle timeout never breaks pairing and freed subpanels can never dangle. */
+    uint32_t *w0 = (uint32_t *)cols[0];
+    uint32_t *parent = valid_u32_ptr(w0[99]) ? (uint32_t *)(uintptr_t)w0[99] : NULL;
+    if (parent) {
+        int id0 = (int)(int32_t)w0[0];
+        int slot = -1;
+        for (int g = 0; g < MAX_LB_GROUPS; ++g) {
+            if (s_lb_groups[g].parent == parent && s_lb_groups[g].count > 0 &&
+                s_lb_groups[g].col_ids[0] == id0) {
+                slot = g;
+                break;
+            }
+        }
+        if (slot < 0) {
+            for (int g = 0; g < MAX_LB_GROUPS; ++g) {
+                if (s_lb_groups[g].count == 0) {
+                    slot = g;
+                    break;
+                }
+            }
+        }
+        if (slot < 0) {
+            slot = s_lb_group_next;
+            s_lb_group_next = (s_lb_group_next + 1) % MAX_LB_GROUPS;
+        }
+        memset(&s_lb_groups[slot], 0, sizeof(s_lb_groups[slot]));
+        s_lb_groups[slot].parent = parent;
+        for (int i = 0; i < n; ++i)
+            s_lb_groups[slot].col_ids[i] = (int)(int32_t)((uint32_t *)cols[i])[0];
+        s_lb_groups[slot].count = (uint8_t)n;
+    }
+
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            if (i != j)
                 add_lb_pair(cols[i], cols[j]);
         }
     }
@@ -448,9 +553,17 @@ void nox_3ds_ui_scroll_sync_listbox(void *lb)
     int wid = (int)(int32_t)w[0];
     scroll_slot_t *s = alloc_slot(ptr_key(lb), KIND_LISTBOX);
     s->widget = lb;
-    s->abs_x = (int16_t)(int32_t)ax;
+    int slot_x = (int)(int32_t)ax;
+    int slot_w = (int)(int32_t)w[2];
+    if (nox_3ds_font_is_enabled() && (wid == 1110 || wid == 1510)) {
+        /* Include the left row-checkbox column (x-28..x) in the drag hit rect so
+         * dragging anywhere across checkboxes/Spells/Class scrolls the single list. */
+        slot_x -= 28;
+        slot_w += 28;
+    }
+    s->abs_x = (int16_t)slot_x;
     s->abs_y = (int16_t)(int32_t)ay;
-    s->view_w = (int16_t)(int32_t)w[2];
+    s->view_w = (int16_t)slot_w;
     s->view_h = ((const int16_t *)v5)[26];
     s->content_h = (int32_t)v5[10];
     if (nox_3ds_font_is_enabled() && (wid == 1110 || wid == 1112 || wid == 1510)) {
@@ -462,7 +575,18 @@ void nox_3ds_ui_scroll_sync_listbox(void *lb)
     s->last_frame = s_frame;
 
     /* Sync paired columns if one of them is ahead/behind due to arrow keys or row click */
-    if (s->paired_count > 0) {
+    const lb_group_t *grp = find_lb_group(lb);
+    if (grp && grp->parent) {
+        for (int i = 0; i < grp->count; ++i) {
+            if (grp->col_ids[i] == wid) continue;
+            uint32_t *peer = sub_46B0C0(grp->parent, grp->col_ids[i]);
+            if (!peer || peer == w) continue;
+            uint32_t *pv5 = (uint32_t *)(uintptr_t)peer[8];
+            if (!pv5) continue;
+            if ((int)((const int16_t *)pv5)[27] != s->scroll_y)
+                apply_listbox_scroll_px(peer, s->scroll_y);
+        }
+    } else if (s->paired_count > 0) {
         for (int i = 0; i < s->paired_count; ++i) {
             uint32_t *peer = (uint32_t *)s->paired[i];
             if (!peer) continue;
@@ -896,11 +1020,6 @@ bool nox_3ds_ui_scroll_is_dragging(void)
 /* =========================================================================
  * Single-Line Ellipsis Truncation & Bottom-Screen Takeover / Auto-Expand
  * ========================================================================= */
-
-static inline bool valid_u32_ptr(uint32_t p)
-{
-    return p >= 0x00100000u && (p & 3u) == 0u;
-}
 
 static bool is_static_draw(uintptr_t fn)
 {
@@ -2413,12 +2532,12 @@ void nox_3ds_ui_reflow_advserv_subpanel(void *sub_wnd)
         if (up) sub_46A9B0(up, 412, 33);
         if (dn) sub_46A9B0(dn, 412, 325);
 
-        /* Row k text sits at y=33..45 (center 39 + k*22); a 22px-tall checkbox
-         * placed at y=28 + k*22 centers its 14px orb at y=32..46 (center 39 + k*22). */
+        /* Row k text sits at y=35..47 (center 41 + k*22); a 22px-tall checkbox
+         * placed at y=30 + k*22 centers its orb at y=41 + k*22. */
         for (int k = 0; k < 14; ++k) {
             uint32_t *cb = sub_46B0C0(s, 1120 + k);
             if (!cb) continue;
-            sub_46A9B0(cb, 12, 28 + k * 22);
+            sub_46A9B0(cb, 12, 30 + k * 22);
             sub_46AB20(cb, 24, 22);
         }
 
@@ -2449,7 +2568,7 @@ void nox_3ds_ui_reflow_advserv_subpanel(void *sub_wnd)
         for (int k = 0; k < 14; ++k) {
             uint32_t *cb = sub_46B0C0(s, 1520 + k);
             if (!cb) continue;
-            sub_46A9B0(cb, 12, 28 + k * 22);
+            sub_46A9B0(cb, 12, 30 + k * 22);
             sub_46AB20(cb, 24, 22);
         }
 
