@@ -51415,6 +51415,26 @@ int __cdecl sub_43C8F0(int a1, int a2, int a3)
   char v9[5]; // [esp+14h] [ebp-8h]
 
   v3 = sub_476F80();
+#ifdef __3DS__
+  {
+    int ov_wx = 0, ov_wy = 0;
+    if ( nox_3ds_input_get_spell_pin(&ov_wx, &ov_wy) )
+    {
+      if ( ov_wx < 1 ) ov_wx = 1;
+      if ( ov_wx > 65534 ) ov_wx = 65534;
+      if ( ov_wy < 1 ) ov_wy = 1;
+      if ( ov_wy > 65534 ) ov_wy = 65534;
+      a2 = ov_wx;
+      a3 = ov_wy;
+      v3 = 0; /* never let hovered entity override pinned spell world Y */
+    }
+    else if ( nox_3ds_input_get_net_cursor_override(&ov_wx, &ov_wy) )
+    {
+      a2 = ov_wx;
+      a3 = ov_wy;
+    }
+  }
+#endif
   v4 = sub_42CD50(&v8);
   if ( !(_BYTE)v8 )
     return 1;

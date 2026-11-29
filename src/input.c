@@ -1827,6 +1827,7 @@ int __cdecl sub_42D6B0(_DWORD *a3, int a4)
                 if (world_x > 65534) world_x = 65534;
                 if (world_y < 1) world_y = 1;
                 if (world_y > 65534) world_y = 65534;
+                nox_3ds_input_set_net_cursor_override(false, 0, 0);
             }
             /* External PC/OpenNox multiplayer servers determine walk vs. run solely
              * from dist(hero, 0xAC_cursor) <= 100 px (ignoring our local move_cmd|4
@@ -1885,6 +1886,11 @@ int __cdecl sub_42D6B0(_DWORD *a3, int a4)
                 if (world_x > 65534) world_x = 65534;
                 if (world_y < 1) world_y = 1;
                 if (world_y > 65534) world_y = 65534;
+                nox_3ds_input_set_net_cursor_override(true, world_x, world_y);
+            }
+            else
+            {
+                nox_3ds_input_set_net_cursor_override(false, 0, 0);
             }
         }
 #endif
