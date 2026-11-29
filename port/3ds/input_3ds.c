@@ -1078,7 +1078,13 @@ void nox_3ds_input_process_hybrid(void)
              * (which stays non-zero across ALL phonemes even when you start
              * running on the Circle Pad and anim flips from 21 to 6!) so early
              * dodging never drags Meteor / Fist / Ring of Fire / Wall with you. */
-            if (spell_down) {
+            bool hero_dead = (local_dr == 0 ||
+                              (nox_read_u32((const uint8_t *)(uintptr_t)local_dr + 120) & 0x8000u) != 0);
+            if (r_down || hero_dead) {
+                g_spell_pin_active    = false;
+                g_spell_pin_saw_chant = false;
+            }
+            if (!hero_dead && spell_down) {
                 if (g_cstick_or_r_active) {
                     g_spell_pin_wx        = cam_ox + g_in.world_aim_x;
                     g_spell_pin_wy        = cam_oy + g_in.world_aim_y;
