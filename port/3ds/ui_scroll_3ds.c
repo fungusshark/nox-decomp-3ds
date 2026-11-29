@@ -604,9 +604,30 @@ void nox_3ds_ui_scroll_sync_listbox(void *lb)
     bool has_stock_slider = (v5[9] != 0);
     if (!hide_sb && !has_stock_slider && s->content_h > s->view_h && s->view_h >= 12 && w[2] >= 20) {
         int sb_x = (int32_t)ax + (int32_t)w[2] - 6;
+        int sb_y = (int32_t)ay + 2;
+        int sb_w = 5;
+        int sb_h = (int32_t)w[3] - 4;
+        /* When a listbox has stock Up/Down arrows (v5[7] & v5[8]) without a stock
+         * slider (e.g. advserv Spells/Class 1112 and Weapons/Armor 1510), place
+         * the scrollbar centered directly between the Up and Down buttons. */
+        uint32_t *up = valid_u32_ptr(v5[7]) ? (uint32_t *)(uintptr_t)v5[7] : NULL;
+        uint32_t *dn = valid_u32_ptr(v5[8]) ? (uint32_t *)(uintptr_t)v5[8] : NULL;
+        if (up && dn) {
+            uint32_t ux = 0, uy = 0, dx = 0, dy = 0;
+            sub_46AA60(up, &ux, &uy);
+            sub_46AA60(dn, &dx, &dy);
+            int up_bot = (int)(int32_t)uy + (int)(int32_t)up[3];
+            int dn_top = (int)(int32_t)dy;
+            if (dn_top - up_bot >= 16) {
+                sb_w = 6;
+                sb_x = (int)(int32_t)ux + ((int)(int32_t)up[2] - sb_w) / 2;
+                sb_y = up_bot + 2;
+                sb_h = dn_top - up_bot - 4;
+            }
+        }
         bool hi = (s_dragging && s_arm_key == s->key) || (s_last_interacted_key == s->key);
         int scr = nox_3ds_is_bottom_swbuf_active() ? NOX_3DS_SWBUF_BOTTOM : NOX_3DS_SWBUF_TOP;
-        nox_3ds_ui_queue_scrollbar(scr, sb_x, (int32_t)ay + 2, 5, (int32_t)w[3] - 4,
+        nox_3ds_ui_queue_scrollbar(scr, sb_x, sb_y, sb_w, sb_h,
                                    s->content_h, s->view_h, s->scroll_y, hi);
     }
 }
@@ -840,15 +861,29 @@ static bool is_listbox_slider_part(const uint32_t *hit, const uint32_t *lb)
     return false;
 }
 
+static const uint32_t *get_widget_root(const uint32_t *w)
+{
+    if (!w)
+        return NULL;
+    for (int depth = 0; depth < 16 && valid_u32_ptr(w[99]); ++depth)
+        w = (const uint32_t *)(uintptr_t)w[99];
+    return w;
+}
+
 void nox_3ds_ui_scroll_maybe_arm(int touch_x, int touch_y, void *hit_wnd)
 {
     const uint32_t *hit = (const uint32_t *)hit_wnd;
+    const uint32_t *hit_root = get_widget_root(hit);
     int best_area = 0x7FFFFFFF;
     scroll_slot_t *best = NULL;
 
     for (int i = 0; i < MAX_SCROLL_SLOTS; ++i) {
         scroll_slot_t *s = &s_slots[i];
         if (!point_in_slot(s, touch_x, touch_y))
+            continue;
+        /* Never allow a background window behind an active modal dialog (e.g.
+         * servopts Map List 10114 behind advserv Weapons/Armor 1510) to steal drags. */
+        if (hit_root && s->widget && get_widget_root((const uint32_t *)s->widget) != hit_root)
             continue;
         if (s->kind == KIND_LISTBOX && s->widget) {
             if (is_listbox_slider_part(hit, (const uint32_t *)s->widget))
@@ -2526,6 +2561,7 @@ void nox_3ds_ui_reflow_advserv_subpanel(void *sub_wnd)
         reset_listbox_metrics(lb_spells);
         reset_listbox_metrics(lb_class);
         nox_3ds_ui_scroll_register_listbox_group(lb_spells, lb_class, NULL, NULL, NULL);
+        s_last_interacted_key = ptr_key(lb_spells);
 
         uint32_t *up = sub_46B0C0(s, 1113);
         uint32_t *dn = sub_46B0C0(s, 1114);
@@ -2559,6 +2595,7 @@ void nox_3ds_ui_reflow_advserv_subpanel(void *sub_wnd)
         sub_46A9B0(lb_gear, 38, 20);
         sub_46AB20(lb_gear, 370, 321);
         reset_listbox_metrics(lb_gear);
+        s_last_interacted_key = ptr_key(lb_gear);
 
         uint32_t *up = sub_46B0C0(s, 1513);
         uint32_t *dn = sub_46B0C0(s, 1514);
