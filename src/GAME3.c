@@ -50566,41 +50566,66 @@ void sub_4E3320()
 }
 
 #ifdef __3DS__
-/* Server O(1) object lookup tables:
- * 1) Direct extent[1..5000] -> physical objectMemClass slot array (20 KB) for sub_4ECCB0.
- * 2) Open-addressed 8,192-slot xorshift+Knuth mul tables for script_id (obj+44, sub_511B60)
- *    and map_id (obj+40, sub_4ED020), with Knuth Algorithm R backward-shift deletion on
- *    free and automatic sequence/map-load rebuild. */
-#define NOX_EXTENT_MAX    5000u
-#define NOX_OBJ_HT_BITS   13u
-#define NOX_OBJ_HT_SIZE   (1u << NOX_OBJ_HT_BITS)
-#define NOX_OBJ_HT_MASK   (NOX_OBJ_HT_SIZE - 1u)
+/* Server O(1) L1D-dense object lookup tables (objectMemClass max 5,000 slots, 788B stride):
+ * 1) Direct extent[1..5000] -> uint16_t slot_idx+1 LUT (10 KB; 16 extents/32B L1D line) for sub_4ECCB0.
+ * 2) Open-addressed 8,192-slot x 4-byte (32 KB each; 8 entries/32B L1D line) tables for
+ *    32-bit script_id (obj+44, sub_511B60) and map_id (obj+40, sub_4ED020).
+ *    Packed uint32_t entry (0 = empty):
+ *      bits [12:0]  : objectMemClass slot_idx + 1 (1..5000; base + 788 * slot_idx)
+ *      bit  [13]    : ambig_or_dup (1 = >=2 live objects share sig18 -> exact list fallback)
+ *      bits [31:14] : sig18 = h32 & 0xFFFFC000u (bits [31:19] = exact 13-bit home bucket for
+ *                     1-cycle Algorithm R backward-shift deletion; full 32-bit key verified at obj). */
+#define NOX_EXTENT_MAX       5000u
+#define NOX_OBJ_SLAB_STRIDE  788u
+#define NOX_OBJ_HT_BITS      13u
+#define NOX_OBJ_HT_SIZE      (1u << NOX_OBJ_HT_BITS)
+#define NOX_OBJ_HT_MASK      (NOX_OBJ_HT_SIZE - 1u)
+#define NOX_OBJ_HT_SIG_MASK  0xFFFFC000u
+#define NOX_OBJ_HT_DUP_BIT   0x00002000u
+#define NOX_OBJ_HT_SLOT_MASK 0x00001FFFu
 
-typedef struct {
-  int       key;
-  uintptr_t tagged_obj; /* bit 0 = has_dup */
-} nox_obj_ht_entry_t;
+static uint16_t     s_obj_extent_slot[NOX_EXTENT_MAX + 1u];
+static unsigned int s_obj_extent_cap = 0;
+static uintptr_t    s_obj_slab_min = 0;
+static uintptr_t    s_obj_slab_max = 0;
+static uintptr_t    s_obj_slab_base = 0;
+static unsigned int s_obj_slab_cap = 0;
 
-static int                s_obj_extent_slot[NOX_EXTENT_MAX + 1u];
-static unsigned int       s_obj_extent_cap = 0;
-static uintptr_t          s_obj_slab_min = 0;
-static uintptr_t          s_obj_slab_max = 0;
+static uint32_t     s_script_ht[NOX_OBJ_HT_SIZE];
+static unsigned int s_script_ht_count = 0;
+static int          s_script_ht_valid = 0;
+static int          s_script_ht_seq = 0;
 
-static nox_obj_ht_entry_t s_script_ht[NOX_OBJ_HT_SIZE];
-static unsigned int       s_script_ht_count = 0;
-static int                s_script_ht_valid = 0;
-static int                s_script_ht_seq = 0;
+static uint32_t     s_mapid_ht[NOX_OBJ_HT_SIZE];
+static unsigned int s_mapid_ht_count = 0;
+static int          s_mapid_ht_valid = 0;
+static int          s_mapid_ht_seq = 0;
 
-static nox_obj_ht_entry_t s_mapid_ht[NOX_OBJ_HT_SIZE];
-static unsigned int       s_mapid_ht_count = 0;
-static int                s_mapid_ht_valid = 0;
-static int                s_mapid_ht_seq = 0;
-
-static inline unsigned int nox_obj_ht_hash(int key)
+static inline uint32_t nox_obj_ht_h32(int key)
 {
   uint32_t u = (uint32_t)key;
   u ^= (u >> 16);
-  return (u * 2654435761u) >> (32u - NOX_OBJ_HT_BITS);
+  return u * 2654435761u;
+}
+
+static inline uint32_t nox_obj_ptr_to_slot1(int obj)
+{
+  uintptr_t u = (uintptr_t)obj;
+  if ( !s_obj_slab_base || u < s_obj_slab_base )
+    return 0u;
+  uintptr_t diff = u - s_obj_slab_base;
+  if ( diff & 3u )
+    return 0u;
+  /* 788 = 4 * 197; 197 * 0x3D137E0D == 1 (mod 2^32) */
+  uint32_t idx = ((uint32_t)diff >> 2) * 0x3D137E0Du;
+  if ( idx >= s_obj_slab_cap || s_obj_slab_base + (uintptr_t)NOX_OBJ_SLAB_STRIDE * idx != u )
+    return 0u;
+  return idx + 1u;
+}
+
+static inline int nox_obj_slot1_to_ptr(uint32_t slot1)
+{
+  return (int)(s_obj_slab_base + (uintptr_t)NOX_OBJ_SLAB_STRIDE * (slot1 - 1u));
 }
 
 void nox_3ds_invalidate_script_id_ht(void)
@@ -50609,68 +50634,92 @@ void nox_3ds_invalidate_script_id_ht(void)
   s_mapid_ht_valid = 0;
 }
 
-static void nox_obj_ht_insert(nox_obj_ht_entry_t *tbl, unsigned int *cnt, int key, int obj)
+static void nox_obj_ht_insert(uint32_t *tbl, unsigned int *cnt, int key, int obj, int key_off)
 {
   if ( !key || !obj )
     return;
-  unsigned int idx = nox_obj_ht_hash(key);
+  uint32_t slot1 = nox_obj_ptr_to_slot1(obj);
+  if ( !slot1 )
+  {
+    nox_3ds_invalidate_script_id_ht();
+    return;
+  }
+  uint32_t h32 = nox_obj_ht_h32(key);
+  uint32_t sig = h32 & NOX_OBJ_HT_SIG_MASK;
+  unsigned int idx = h32 >> (32u - NOX_OBJ_HT_BITS);
   for ( unsigned int p = 0; p < NOX_OBJ_HT_SIZE; ++p )
   {
     unsigned int slot = (idx + p) & NOX_OBJ_HT_MASK;
-    uintptr_t td = tbl[slot].tagged_obj;
-    if ( !td )
+    uint32_t e = tbl[slot];
+    if ( !e )
     {
       if ( *cnt >= 6144u )
       {
         nox_3ds_invalidate_script_id_ht();
         return;
       }
-      tbl[slot].key = key;
-      tbl[slot].tagged_obj = (uintptr_t)obj;
+      tbl[slot] = sig | slot1;
       ++(*cnt);
       return;
     }
-    if ( tbl[slot].key == key )
+    if ( (e & NOX_OBJ_HT_SIG_MASK) == sig )
     {
-      if ( (int)(td & ~(uintptr_t)3u) != obj )
-        tbl[slot].tagged_obj = td | (uintptr_t)1u;
+      if ( (e & NOX_OBJ_HT_SLOT_MASK) == slot1 )
+        return;
+      if ( !(e & NOX_OBJ_HT_DUP_BIT) )
+      {
+        int cand = nox_obj_slot1_to_ptr(e & NOX_OBJ_HT_SLOT_MASK);
+        if ( (*(_BYTE *)(cand + 16) & 0x20)
+          || *(_DWORD *)(cand + 40) == (int)0xACACACACu
+          || *(_DWORD *)(cand + key_off) == 0 )
+        {
+          tbl[slot] = sig | slot1;
+          return;
+        }
+      }
+      tbl[slot] = e | NOX_OBJ_HT_DUP_BIT;
       return;
     }
   }
   nox_3ds_invalidate_script_id_ht();
 }
 
-static void nox_obj_ht_evict(nox_obj_ht_entry_t *tbl, unsigned int *cnt, int key, int obj)
+static void nox_obj_ht_evict(uint32_t *tbl, unsigned int *cnt, int key, int obj)
 {
   if ( !key || !obj )
     return;
-  unsigned int idx = nox_obj_ht_hash(key);
+  uint32_t slot1 = nox_obj_ptr_to_slot1(obj);
+  if ( !slot1 )
+    return;
+  uint32_t h32 = nox_obj_ht_h32(key);
+  uint32_t sig = h32 & NOX_OBJ_HT_SIG_MASK;
+  unsigned int idx = h32 >> (32u - NOX_OBJ_HT_BITS);
   for ( unsigned int p = 0; p < NOX_OBJ_HT_SIZE; ++p )
   {
     unsigned int slot = (idx + p) & NOX_OBJ_HT_MASK;
-    uintptr_t td = tbl[slot].tagged_obj;
-    if ( !td )
+    uint32_t e = tbl[slot];
+    if ( !e )
       return;
-    if ( tbl[slot].key == key )
+    if ( (e & NOX_OBJ_HT_SIG_MASK) == sig )
     {
-      if ( (td & 1u) || (int)(td & ~(uintptr_t)3u) != obj )
+      if ( (e & NOX_OBJ_HT_DUP_BIT) || (e & NOX_OBJ_HT_SLOT_MASK) != slot1 )
         return;
       if ( *cnt )
         --(*cnt);
       unsigned int empty = slot;
       unsigned int scan = (slot + 1u) & NOX_OBJ_HT_MASK;
-      while ( tbl[scan].tagged_obj != 0 )
+      uint32_t se;
+      while ( (se = tbl[scan]) != 0u )
       {
-        unsigned int home = nox_obj_ht_hash(tbl[scan].key);
+        unsigned int home = se >> (32u - NOX_OBJ_HT_BITS);
         if ( ((scan - home) & NOX_OBJ_HT_MASK) >= ((scan - empty) & NOX_OBJ_HT_MASK) )
         {
-          tbl[empty] = tbl[scan];
+          tbl[empty] = se;
           empty = scan;
         }
         scan = (scan + 1u) & NOX_OBJ_HT_MASK;
       }
-      tbl[empty].key = 0;
-      tbl[empty].tagged_obj = 0;
+      tbl[empty] = 0u;
       return;
     }
   }
@@ -50727,23 +50776,27 @@ static void nox_script_ht_rebuild(void)
   for ( int o = sub_4DA790(); o && s_script_ht_valid; o = sub_4DA7A0(o) )
   {
     if ( !(*(_BYTE *)(o + 16) & 0x20) )
-      nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o);
+      nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o, 44);
     for ( int inv = *(_DWORD *)(o + 504); inv && s_script_ht_valid; inv = *(_DWORD *)(inv + 496) )
     {
       if ( !(*(_BYTE *)(inv + 16) & 0x20) )
-        nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(inv + 44), inv);
+        nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(inv + 44), inv, 44);
     }
   }
   for ( int o = sub_4DA870(); o && s_script_ht_valid; o = sub_4DA880(o) )
   {
     if ( !(*(_BYTE *)(o + 16) & 0x20) )
-      nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o);
+      nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o, 44);
   }
   for ( unsigned int e = 1u; e <= s_obj_extent_cap && s_script_ht_valid; ++e )
   {
-    int o = s_obj_extent_slot[e];
-    if ( o && !(*(_BYTE *)(o + 16) & 0x20) && *(_DWORD *)(o + 40) != (int)0xACACACACu )
-      nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o);
+    uint16_t slot1 = s_obj_extent_slot[e];
+    if ( slot1 )
+    {
+      int o = nox_obj_slot1_to_ptr(slot1);
+      if ( !(*(_BYTE *)(o + 16) & 0x20) && *(_DWORD *)(o + 40) != (int)0xACACACACu )
+        nox_obj_ht_insert(s_script_ht, &s_script_ht_count, *(_DWORD *)(o + 44), o, 44);
+    }
   }
   s_script_ht_seq = *(_DWORD *)&byte_587000[201376];
 }
@@ -50756,12 +50809,12 @@ static void nox_mapid_ht_rebuild(void)
   for ( int o = sub_4DA790(); o && s_mapid_ht_valid; o = sub_4DA7A0(o) )
   {
     if ( !(*(_BYTE *)(o + 16) & 0x20) )
-      nox_obj_ht_insert(s_mapid_ht, &s_mapid_ht_count, *(_DWORD *)(o + 40), o);
+      nox_obj_ht_insert(s_mapid_ht, &s_mapid_ht_count, *(_DWORD *)(o + 40), o, 40);
   }
   for ( int o = sub_4DA870(); o && s_mapid_ht_valid; o = sub_4DA880(o) )
   {
     if ( !(*(_BYTE *)(o + 16) & 0x20) )
-      nox_obj_ht_insert(s_mapid_ht, &s_mapid_ht_count, *(_DWORD *)(o + 40), o);
+      nox_obj_ht_insert(s_mapid_ht, &s_mapid_ht_count, *(_DWORD *)(o + 40), o, 40);
   }
   s_mapid_ht_seq = *(_DWORD *)&byte_587000[201376];
 }
@@ -50777,24 +50830,25 @@ int nox_3ds_lookup_script_id(int a1, int *out_found)
       return 0;
     }
   }
-  unsigned int idx = nox_obj_ht_hash(a1);
+  uint32_t h32 = nox_obj_ht_h32(a1);
+  uint32_t sig = h32 & NOX_OBJ_HT_SIG_MASK;
+  unsigned int idx = h32 >> (32u - NOX_OBJ_HT_BITS);
   for ( unsigned int p = 0; p < NOX_OBJ_HT_SIZE; ++p )
   {
-    unsigned int slot = (idx + p) & NOX_OBJ_HT_MASK;
-    uintptr_t td = s_script_ht[slot].tagged_obj;
-    if ( !td )
+    uint32_t e = s_script_ht[(idx + p) & NOX_OBJ_HT_MASK];
+    if ( !e )
     {
       *out_found = 1;
       return 0;
     }
-    if ( s_script_ht[slot].key == a1 )
+    if ( (e & NOX_OBJ_HT_SIG_MASK) == sig )
     {
-      if ( td & 1u )
+      if ( e & NOX_OBJ_HT_DUP_BIT )
       {
         *out_found = 0;
         return 0;
       }
-      int obj = (int)(td & ~(uintptr_t)3u);
+      int obj = nox_obj_slot1_to_ptr(e & NOX_OBJ_HT_SLOT_MASK);
       *out_found = 1;
       if ( *(_DWORD *)(obj + 44) == a1 && nox_obj_in_511B60_scope(obj) )
         return obj;
@@ -50827,7 +50881,9 @@ int __cdecl sub_4E3360(unsigned int a1)
     memset(s_obj_extent_slot, 0, sizeof(s_obj_extent_slot));
     s_obj_extent_cap = (a1 <= NOX_EXTENT_MAX) ? a1 : NOX_EXTENT_MAX;
     s_obj_slab_min = (uintptr_t)((unsigned int *)result)[29];
-    s_obj_slab_max = s_obj_slab_min + (uintptr_t)788u * (uintptr_t)a1;
+    s_obj_slab_max = s_obj_slab_min + (uintptr_t)NOX_OBJ_SLAB_STRIDE * (uintptr_t)a1;
+    s_obj_slab_base = s_obj_slab_min ? (s_obj_slab_min + 16u) : 0u;
+    s_obj_slab_cap = (s_obj_slab_min && a1 < NOX_OBJ_HT_SLOT_MASK) ? a1 : 0u;
     nox_3ds_invalidate_script_id_ht();
 #endif
     if ( a1 )
@@ -50853,7 +50909,7 @@ int __cdecl sub_4E3360(unsigned int a1)
             v5[10] = 0xACACACACu;
             v5[4] = 0x20u;
             if ( (unsigned int)v6 >= 1u && (unsigned int)v6 <= NOX_EXTENT_MAX )
-              s_obj_extent_slot[v6] = (int)v5;
+              s_obj_extent_slot[v6] = (uint16_t)nox_obj_ptr_to_slot1((int)v5);
 #endif
           }
           while ( v1 );
@@ -50892,6 +50948,8 @@ int sub_4E3420()
   s_obj_extent_cap = 0;
   s_obj_slab_min = 0;
   s_obj_slab_max = 0;
+  s_obj_slab_base = 0;
+  s_obj_slab_cap = 0;
   nox_3ds_invalidate_script_id_ht();
 #endif
   sub_414100(*(LPVOID *)&byte_5D4594[1563344]);
@@ -51018,7 +51076,7 @@ _DWORD *__cdecl sub_4E3470(int a1)
 #ifdef __3DS__
         if ( s_script_ht_valid )
         {
-          nox_obj_ht_insert(s_script_ht, &s_script_ht_count, v2[11], (int)v2);
+          nox_obj_ht_insert(s_script_ht, &s_script_ht_count, v2[11], (int)v2, 44);
           s_script_ht_seq = *(_DWORD *)&byte_587000[201376];
         }
         if ( s_mapid_ht_valid )
@@ -59003,8 +59061,11 @@ int __cdecl sub_4ECCB0(int a1)
 #ifdef __3DS__
   if ( (unsigned int)(a1 - 1) >= s_obj_extent_cap )
     return 0;
-  int obj = s_obj_extent_slot[a1];
-  if ( !obj || (*(_BYTE *)(obj + 16) & 0x20) || *(_DWORD *)(obj + 36) != a1 )
+  uint16_t slot1 = s_obj_extent_slot[a1];
+  if ( !slot1 )
+    return 0;
+  int obj = nox_obj_slot1_to_ptr(slot1);
+  if ( (*(_BYTE *)(obj + 16) & 0x20) || *(_DWORD *)(obj + 36) != a1 )
     return 0;
   if ( nox_obj_in_da790_list(obj) || nox_obj_in_da870_list(obj) || nox_obj_in_active_inv(obj) )
     return obj;
@@ -59350,18 +59411,19 @@ int __cdecl sub_4ED020(int a1)
       nox_mapid_ht_rebuild();
     if ( s_mapid_ht_valid )
     {
-      unsigned int idx = nox_obj_ht_hash(a1);
+      uint32_t h32 = nox_obj_ht_h32(a1);
+      uint32_t sig = h32 & NOX_OBJ_HT_SIG_MASK;
+      unsigned int idx = h32 >> (32u - NOX_OBJ_HT_BITS);
       for ( unsigned int p = 0; p < NOX_OBJ_HT_SIZE; ++p )
       {
-        unsigned int slot = (idx + p) & NOX_OBJ_HT_MASK;
-        uintptr_t td = s_mapid_ht[slot].tagged_obj;
-        if ( !td )
+        uint32_t e = s_mapid_ht[(idx + p) & NOX_OBJ_HT_MASK];
+        if ( !e )
           return 0;
-        if ( s_mapid_ht[slot].key == a1 )
+        if ( (e & NOX_OBJ_HT_SIG_MASK) == sig )
         {
-          if ( td & 1u )
-            break; /* rare duplicate map_id: fall through to exact list-order scan */
-          int obj = (int)(td & ~(uintptr_t)3u);
+          if ( e & NOX_OBJ_HT_DUP_BIT )
+            break; /* duplicate/ambiguous sig18: fall through to exact list-order scan */
+          int obj = nox_obj_slot1_to_ptr(e & NOX_OBJ_HT_SLOT_MASK);
           if ( *(_DWORD *)(obj + 40) == a1 && nox_obj_in_4ED020_scope(obj) )
             return obj;
           return 0;

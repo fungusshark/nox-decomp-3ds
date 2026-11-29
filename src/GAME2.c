@@ -9544,67 +9544,104 @@ _DWORD *__cdecl sub_45A160(_DWORD *a1)
   return result;
 }
 
-//----- (0045A1D0) --------------------------------------------------------
-BOOL __cdecl sub_45A1D0(int a1)
-{
-  *(_DWORD *)&byte_5D4594[1046592] = sub_413FE0((const char *)&byte_587000[132024], 512, a1);
-  return *(_DWORD *)&byte_5D4594[1046592] != 0;
-}
-
 #ifdef __3DS__
-/* Maintained 8,192-slot (64 KB) open-addressed net_code -> drawable* hash table
- * for sub_45A6F0 (is_ext = 0) and sub_45A720 (is_ext = 1).
- * Uses xorshift + Knuth multiplicative hash on top bits and Knuth Algorithm R
- * backward-shift deletion so both hits (>256 Quest entities) and negative-lookup
- * spawns (sub_48E970) resolve in O(1) with zero tombstones and zero list walks.
- * Low 2 bits of 4-byte-aligned tagged_drw encode: bit 0 = is_ext, bit 1 = has_dup. */
-#define NOX_DRW_HT_BITS 13u
-#define NOX_DRW_HT_SIZE (1u << NOX_DRW_HT_BITS)
-#define NOX_DRW_HT_MASK (NOX_DRW_HT_SIZE - 1u)
+/* Maintained 8,192-slot x 4-byte (32 KB; 8 entries per 32B ARM11 L1D line) open-addressed
+ * net_code -> drawable* hash table for sub_45A6F0 (is_ext=0) and sub_45A720 (is_ext=1).
+ * drawableClass (sub_45A1D0(5000)) has max 5,000 slots at 528B stride (61.0% max load).
+ * Wire/extent/map net_codes fit in 1..0x7FFF (sub_578B10/sub_578B30); any out-of-15-bit
+ * net_code falls back cleanly to the linked-list scan.
+ * Packed uint32_t entry (0 = empty):
+ *   bits [14:0]  : net_code (1..32767)
+ *   bit  [15]    : is_ext (0 = normal, 1 = static/ext)
+ *   bits [30:16] : drawableClass slot_idx + 1 (1..5000; base + 528 * slot_idx)
+ *   bit  [31]    : has_dup */
+#define NOX_DRW_HT_BITS     13u
+#define NOX_DRW_HT_SIZE     (1u << NOX_DRW_HT_BITS)
+#define NOX_DRW_HT_MASK     (NOX_DRW_HT_SIZE - 1u)
+#define NOX_DRW_SLAB_STRIDE 528u
 
-typedef struct {
-  int key;
-  uintptr_t tagged_drw;
-} nox_drw_ht_entry_t;
+static uint32_t  s_drw_ht[NOX_DRW_HT_SIZE];
+static uintptr_t s_drw_slab_base = 0;
+static uint32_t  s_drw_slab_cap = 0;
+static uint32_t  s_drw_non_slab_count = 0;
 
-static nox_drw_ht_entry_t s_drw_ht[NOX_DRW_HT_SIZE];
-
-static inline unsigned int nox_drw_ht_hash(int netcode, unsigned int is_ext)
+static inline unsigned int nox_drw_ht_hash(uint32_t tagged_nc)
 {
-  uint32_t u = (uint32_t)netcode;
-  u ^= (u >> 16) ^ (is_ext ? 0x9E37u : 0u);
+  uint32_t u = (tagged_nc & 0x7FFFu) ^ ((tagged_nc & 0x8000u) ? 0x9E37u : 0u);
   return (u * 2654435761u) >> (32u - NOX_DRW_HT_BITS);
 }
 
 static inline void nox_drw_cache_clear(void)
 {
   memset(s_drw_ht, 0, sizeof(s_drw_ht));
+  s_drw_slab_base = 0;
+  s_drw_slab_cap = 0;
+  s_drw_non_slab_count = 0;
+}
+
+static inline void nox_drw_cache_bind_slab(const void *ac, int cap)
+{
+  nox_drw_cache_clear();
+  if ( ac && cap > 0 && cap <= 0x7FFEu )
+  {
+    uintptr_t raw = (uintptr_t)((const uint32_t *)ac)[29];
+    if ( raw )
+    {
+      s_drw_slab_base = raw + 16u;
+      s_drw_slab_cap = (uint32_t)cap;
+    }
+  }
+}
+
+static inline uint32_t nox_drw_ptr_to_slot1(const _DWORD *drw)
+{
+  uintptr_t u = (uintptr_t)drw;
+  if ( !s_drw_slab_base || u < s_drw_slab_base )
+    return 0u;
+  uintptr_t diff = u - s_drw_slab_base;
+  if ( diff & 15u )
+    return 0u;
+  /* 528 = 16 * 33; 33 * 0x3E0F83E1 == 1 (mod 2^32) */
+  uint32_t idx = ((uint32_t)diff >> 4) * 0x3E0F83E1u;
+  if ( idx >= s_drw_slab_cap || s_drw_slab_base + (uintptr_t)NOX_DRW_SLAB_STRIDE * idx != u )
+    return 0u;
+  return idx + 1u;
+}
+
+static inline _DWORD *nox_drw_slot1_to_ptr(uint32_t slot1)
+{
+  return (_DWORD *)(s_drw_slab_base + (uintptr_t)NOX_DRW_SLAB_STRIDE * (slot1 - 1u));
 }
 
 void nox_3ds_drw_register(_DWORD *drw)
 {
   if ( !drw )
     return;
-  int nc = (int)drw[32];
-  if ( !nc )
+  uint32_t u_nc = (uint32_t)drw[32];
+  if ( !u_nc || u_nc >= 0x8000u )
     return;
-  unsigned int is_ext = (drw[28] & 0x20400000) ? 1u : 0u;
-  unsigned int idx = nox_drw_ht_hash(nc, is_ext);
+  uint32_t slot1 = nox_drw_ptr_to_slot1(drw);
+  if ( !slot1 )
+  {
+    ++s_drw_non_slab_count;
+    return;
+  }
+  uint32_t tagged_nc = u_nc | ((drw[28] & 0x20400000u) ? 0x8000u : 0u);
+  unsigned int idx = nox_drw_ht_hash(tagged_nc);
   for ( unsigned int probe = 0; probe < NOX_DRW_HT_SIZE; ++probe )
   {
     unsigned int slot = (idx + probe) & NOX_DRW_HT_MASK;
-    uintptr_t td = s_drw_ht[slot].tagged_drw;
-    if ( !td )
+    uint32_t e = s_drw_ht[slot];
+    if ( !e )
     {
-      s_drw_ht[slot].key = nc;
-      s_drw_ht[slot].tagged_drw = (uintptr_t)drw | (uintptr_t)is_ext;
+      s_drw_ht[slot] = tagged_nc | (slot1 << 16);
       return;
     }
-    if ( s_drw_ht[slot].key == nc && (unsigned int)(td & 1u) == is_ext )
+    if ( (e & 0xFFFFu) == tagged_nc )
     {
-      _DWORD *cur = (_DWORD *)(td & ~(uintptr_t)3u);
-      if ( cur != drw )
-        s_drw_ht[slot].tagged_drw = (uintptr_t)drw | (uintptr_t)is_ext | (uintptr_t)2u;
+      uint32_t cur_slot1 = (e >> 16) & 0x7FFFu;
+      if ( cur_slot1 != slot1 )
+        s_drw_ht[slot] = tagged_nc | (slot1 << 16) | 0x80000000u;
       return;
     }
   }
@@ -9614,29 +9651,37 @@ static void nox_drw_cache_evict_unlinked(_DWORD *drw)
 {
   if ( !drw )
     return;
-  int nc = (int)drw[32];
-  if ( !nc )
+  uint32_t u_nc = (uint32_t)drw[32];
+  if ( !u_nc || u_nc >= 0x8000u )
     return;
-  unsigned int is_ext = (drw[28] & 0x20400000) ? 1u : 0u;
-  unsigned int idx = nox_drw_ht_hash(nc, is_ext);
+  uint32_t slot1 = nox_drw_ptr_to_slot1(drw);
+  if ( !slot1 )
+  {
+    if ( s_drw_non_slab_count )
+      --s_drw_non_slab_count;
+    return;
+  }
+  unsigned int is_ext = (drw[28] & 0x20400000u) ? 1u : 0u;
+  uint32_t tagged_nc = u_nc | (is_ext << 15);
+  unsigned int idx = nox_drw_ht_hash(tagged_nc);
   for ( unsigned int probe = 0; probe < NOX_DRW_HT_SIZE; ++probe )
   {
     unsigned int slot = (idx + probe) & NOX_DRW_HT_MASK;
-    uintptr_t td = s_drw_ht[slot].tagged_drw;
-    if ( !td )
+    uint32_t e = s_drw_ht[slot];
+    if ( !e )
       return;
-    if ( s_drw_ht[slot].key == nc && (unsigned int)(td & 1u) == is_ext )
+    if ( (e & 0xFFFFu) == tagged_nc )
     {
-      _DWORD *cur = (_DWORD *)(td & ~(uintptr_t)3u);
-      if ( td & 2u )
+      uint32_t cur_slot1 = (e >> 16) & 0x7FFFu;
+      if ( e & 0x80000000u )
       {
         /* Rare duplicate net_code in 1046572: drw is already unlinked, promote next match. */
         _DWORD *first_match = 0;
-        unsigned int more_dups = 0;
+        uint32_t more_dups = 0;
         for ( _DWORD *it = *(_DWORD **)&byte_5D4594[1046572]; it; it = (_DWORD *)it[92] )
         {
-          unsigned int it_ext = (it[28] & 0x20400000) ? 1u : 0u;
-          if ( it_ext == is_ext && (int)it[32] == nc )
+          unsigned int it_ext = (it[28] & 0x20400000u) ? 1u : 0u;
+          if ( it_ext == is_ext && (uint32_t)it[32] == u_nc )
           {
             if ( !first_match )
             {
@@ -9644,18 +9689,22 @@ static void nox_drw_cache_evict_unlinked(_DWORD *drw)
             }
             else
             {
-              more_dups = 2u;
+              more_dups = 0x80000000u;
               break;
             }
           }
         }
         if ( first_match )
         {
-          s_drw_ht[slot].tagged_drw = (uintptr_t)first_match | (uintptr_t)is_ext | (uintptr_t)more_dups;
-          return;
+          uint32_t fm_slot1 = nox_drw_ptr_to_slot1(first_match);
+          if ( fm_slot1 )
+          {
+            s_drw_ht[slot] = tagged_nc | (fm_slot1 << 16) | more_dups;
+            return;
+          }
         }
       }
-      else if ( cur != drw )
+      else if ( cur_slot1 != slot1 )
       {
         return;
       }
@@ -9663,39 +9712,49 @@ static void nox_drw_cache_evict_unlinked(_DWORD *drw)
       /* Knuth Algorithm R backward-shift deletion (zero tombstones). */
       unsigned int empty = slot;
       unsigned int scan = (slot + 1u) & NOX_DRW_HT_MASK;
-      while ( s_drw_ht[scan].tagged_drw != 0 )
+      uint32_t se;
+      while ( (se = s_drw_ht[scan]) != 0u )
       {
-        uintptr_t std = s_drw_ht[scan].tagged_drw;
-        unsigned int home = nox_drw_ht_hash(s_drw_ht[scan].key, (unsigned int)(std & 1u));
+        unsigned int home = nox_drw_ht_hash(se & 0xFFFFu);
         if ( ((scan - home) & NOX_DRW_HT_MASK) >= ((scan - empty) & NOX_DRW_HT_MASK) )
         {
-          s_drw_ht[empty] = s_drw_ht[scan];
+          s_drw_ht[empty] = se;
           empty = scan;
         }
         scan = (scan + 1u) & NOX_DRW_HT_MASK;
       }
-      s_drw_ht[empty].key = 0;
-      s_drw_ht[empty].tagged_drw = 0;
+      s_drw_ht[empty] = 0u;
       return;
     }
   }
 }
 
-static inline _DWORD *nox_drw_ht_lookup(int netcode, unsigned int is_ext)
+static inline _DWORD *nox_drw_ht_lookup(uint32_t netcode, unsigned int is_ext)
 {
-  unsigned int idx = nox_drw_ht_hash(netcode, is_ext);
+  uint32_t tagged_nc = netcode | (is_ext << 15);
+  unsigned int idx = nox_drw_ht_hash(tagged_nc);
   for ( unsigned int probe = 0; probe < NOX_DRW_HT_SIZE; ++probe )
   {
-    unsigned int slot = (idx + probe) & NOX_DRW_HT_MASK;
-    uintptr_t td = s_drw_ht[slot].tagged_drw;
-    if ( !td )
+    uint32_t e = s_drw_ht[(idx + probe) & NOX_DRW_HT_MASK];
+    if ( !e )
       return 0;
-    if ( s_drw_ht[slot].key == netcode && (unsigned int)(td & 1u) == is_ext )
-      return (_DWORD *)(td & ~(uintptr_t)3u);
+    if ( (e & 0xFFFFu) == tagged_nc )
+      return nox_drw_slot1_to_ptr((e >> 16) & 0x7FFFu);
   }
   return 0;
 }
 #endif
+
+//----- (0045A1D0) --------------------------------------------------------
+BOOL __cdecl sub_45A1D0(int a1)
+{
+  char *res = sub_413FE0((const char *)&byte_587000[132024], 512, a1);
+  *(_DWORD *)&byte_5D4594[1046592] = (int)res;
+#ifdef __3DS__
+  nox_drw_cache_bind_slab(res, a1);
+#endif
+  return res != 0;
+}
 
 //----- (0045A200) --------------------------------------------------------
 int sub_45A200()
@@ -9959,8 +10018,8 @@ _DWORD *__cdecl sub_45A6F0(int a1)
   if ( !result )
     return 0;
 #ifdef __3DS__
-  if ( a1 )
-    return nox_drw_ht_lookup(a1, 0u);
+  if ( (uint32_t)a1 - 1u < 0x7FFFu && !s_drw_non_slab_count )
+    return nox_drw_ht_lookup((uint32_t)a1, 0u);
 #endif
   while ( result[28] & 0x20400000 || result[32] != a1 )
   {
@@ -9980,8 +10039,8 @@ _DWORD *__cdecl sub_45A720(int a1)
   if ( !result )
     return 0;
 #ifdef __3DS__
-  if ( a1 )
-    return nox_drw_ht_lookup(a1, 1u);
+  if ( (uint32_t)a1 - 1u < 0x7FFFu && !s_drw_non_slab_count )
+    return nox_drw_ht_lookup((uint32_t)a1, 1u);
 #endif
   while ( !(result[28] & 0x20400000) || result[32] != a1 )
   {
