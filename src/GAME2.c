@@ -4895,6 +4895,10 @@ int __cdecl sub_453350(int a1, int a2)
   int xLeft; // [esp+4h] [ebp-8h]
   int yTop; // [esp+8h] [ebp-4h]
 
+#ifdef __3DS__
+  if ( nox_3ds_font_is_enabled() )
+    sub_453750();
+#endif
   sub_46AA60((_DWORD *)a1, &xLeft, &yTop);
   if ( (signed char)*(_BYTE *)(a1 + 4) >= 0 )
   {
@@ -5190,6 +5194,40 @@ char sub_453750()
   bool v3; // zf
   int v4; // eax
 
+#ifdef __3DS__
+  /* Look up each visible row's actual item string (matching sub_4533D0 click
+   * handler) so Weapons/Armor checkboxes stay 100% synced at every scroll offset. */
+  v0 = sub_4A4800(*(_DWORD *)(*(_DWORD *)&byte_5D4594[1045464] + 32));
+  v4 = 0;
+  for ( i = 1520; i <= 1533; ++i )
+  {
+    int row_idx = v0 + (i - 1520);
+    wchar_t *name = NULL;
+    j = sub_46B0C0(*(_DWORD **)&byte_5D4594[1045468], i);
+    if ( !j )
+      continue;
+    if ( row_idx < *(int *)&byte_5D4594[4 * *(_DWORD *)&byte_5D4594[1045460] + 1045472] )
+      name = (wchar_t *)sub_46B490(*(int *)&byte_5D4594[1045464], 16406, row_idx, 0);
+    if ( !name || !*name )
+    {
+      LOBYTE(v4) = sub_46AC00((int)j, 1);
+    }
+    else
+    {
+      int bit = *(_DWORD *)&byte_5D4594[1045460] ? sub_415DA0(name) : sub_415960(name);
+      int enabled = *(_DWORD *)&byte_5D4594[1045460] ? sub_453690(bit) : sub_453660(bit);
+      sub_46AC00((int)j, 0);
+      v3 = !enabled;
+      v4 = j[9];
+      if ( v3 )
+        LOBYTE(v4) = v4 & 0xFB;
+      else
+        LOBYTE(v4) = v4 | 4;
+      j[9] = v4;
+    }
+  }
+  return v4;
+#else
   v0 = sub_4A4800(*(_DWORD *)(*(_DWORD *)&byte_5D4594[1045464] + 32));
   for ( i = 1520; i <= 1533; ++i )
   {
@@ -5213,6 +5251,7 @@ char sub_453750()
     ++v0;
   }
   return v4;
+#endif
 }
 
 //----- (004537F0) --------------------------------------------------------
@@ -5366,6 +5405,10 @@ int __cdecl sub_453B80(int a1, int a2)
   int xLeft; // [esp+4h] [ebp-8h]
   int yTop; // [esp+8h] [ebp-4h]
 
+#ifdef __3DS__
+  if ( nox_3ds_font_is_enabled() )
+    sub_454120();
+#endif
   sub_46AA60((_DWORD *)a1, &xLeft, &yTop);
   if ( (signed char)*(_BYTE *)(a1 + 4) >= 0 )
   {
