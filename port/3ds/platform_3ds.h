@@ -456,6 +456,7 @@ void               nox_3ds_lobby_init(void);
 void               nox_3ds_lobby_on_mode_change(nox_3ds_net_mode_t mode);
 void               nox_3ds_lobby_prefetch(void);
 bool               nox_3ds_lobby_has_pending_work(void);
+bool               nox_3ds_lobby_is_worker_alive(void);
 void               nox_3ds_lobby_shutdown(void);
 void               nox_3ds_reset_join_ver_retry(void);
 int                nox_3ds_try_flip_join_proto_ver(void);

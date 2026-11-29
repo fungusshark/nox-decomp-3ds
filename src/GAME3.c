@@ -47078,13 +47078,17 @@ int __cdecl sub_4DF5E0(int a1, int a2)
 /* O(M) spatial-bucketed 0xA4 proximity-delta encoder on 128px cells (48x48 covers 0..6143px).
  * Replaces sub_4DF8F0's up-to-32-pass O(M^2) linked-list scan while preserving exact
  * |dx| < 127 && |dy| < 127 signed int8 delta chaining and 0x00 absolute-coord escapes. */
+/* sub_40EA10 (src/GAME1.c:13238) allocates each per-player 0xA4 MsgList with hard cap 512
+ * (2 header nodes popped before nox_3ds_encode_0xa4_items, so count <= 510 always). */
+#define NOX_A4_MSG_CAP 512
+
 static char *nox_3ds_encode_0xa4_items(int player_idx, char *dst, char *dst_end)
 {
   static uint16_t s_a4_grid[48 * 48];
-  static const uint8_t *s_a4_items[512];
-  static uint16_t s_a4_next[512];
-  static uint16_t s_a4_cell_of[512];
-  static uint8_t s_a4_used[512];
+  static const uint8_t *s_a4_items[NOX_A4_MSG_CAP];
+  static uint16_t s_a4_next[NOX_A4_MSG_CAP];
+  static uint16_t s_a4_cell_of[NOX_A4_MSG_CAP];
+  static uint8_t s_a4_used[NOX_A4_MSG_CAP];
 
   int count = 0;
   _DWORD item_len = 0;
@@ -47094,7 +47098,7 @@ static char *nox_3ds_encode_0xa4_items(int player_idx, char *dst, char *dst_end)
     const uint8_t *p = (const uint8_t *)raw;
     uint16_t x = nox_read_u16(p + 5);
     uint16_t y = nox_read_u16(p + 7);
-    if ( x <= 0x1770u && y <= 0x1770u && count < 512 )
+    if ( x <= 0x1770u && y <= 0x1770u && count < NOX_A4_MSG_CAP )
       s_a4_items[count++] = p;
   }
   if ( count == 0 )

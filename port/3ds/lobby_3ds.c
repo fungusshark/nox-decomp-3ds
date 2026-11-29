@@ -866,7 +866,7 @@ static bool httpc_ensure_init(void)
     }
 
     g_httpc_inited = true;
-    nox_3ds_state_mut()->httpc_ready = true;
+    __atomic_store_n(&nox_3ds_state_mut()->httpc_ready, true, __ATOMIC_RELEASE);
     nox_3ds_net_log("[lobby3ds] httpcInit succeeded");
     return true;
 }
@@ -2005,7 +2005,7 @@ void nox_3ds_lobby_shutdown(void)
     if (worker_joined && g_httpc_inited) {
         httpcExit();
         g_httpc_inited = false;
-        nox_3ds_state_mut()->httpc_ready = false;
+        __atomic_store_n(&nox_3ds_state_mut()->httpc_ready, false, __ATOMIC_RELEASE);
         nox_3ds_net_log("[lobby3ds] httpcExit() complete");
     }
 
@@ -2072,6 +2072,11 @@ bool nox_3ds_lobby_has_pending_work(void)
     }
     RecursiveLock_Unlock(&g_lobby_lock);
     return pending;
+}
+
+bool nox_3ds_lobby_is_worker_alive(void)
+{
+    return __atomic_load_n(&g_worker_alive, __ATOMIC_ACQUIRE);
 }
 
 /* =========================================================================

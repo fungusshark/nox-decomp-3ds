@@ -831,10 +831,10 @@ static void sockets_shutdown(void)
         }
     }
 
-    /* Also verify lobby_3ds's worker exited cleanly (httpc_ready is cleared on
-     * successful join in nox_3ds_lobby_shutdown()). Never revoke g_soc_buffer
-     * userland page permissions via socExit()/free() if a worker is still alive! */
-    bool lobby_still_active = __atomic_load_n(&nox_3ds_get_state()->httpc_ready, __ATOMIC_ACQUIRE);
+    /* Also verify lobby_3ds's worker exited cleanly (covers both http:// raw TCP
+     * soc:u and https:// httpc lobby workers if threadJoin timed out). Never revoke
+     * g_soc_buffer userland page permissions via socExit()/free() while alive! */
+    bool lobby_still_active = nox_3ds_lobby_is_worker_alive();
     if (!pump_joined || lobby_still_active) {
         printf("[net3ds:soc] WARN: worker still active (pump_joined=%d, lobby_active=%d); preserving soc:u buffer\n",
                pump_joined ? 1 : 0, lobby_still_active ? 1 : 0);
