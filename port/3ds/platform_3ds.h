@@ -61,6 +61,7 @@ extern "C" {
 #define NOX_3DS_SC_WEIGHT_AIM          0.78f  /* weight on dot(aim_dir, to_target_dir) */
 #define NOX_3DS_SC_WEIGHT_DIST         0.22f  /* weight on (1.0f - dist / max_range) */
 #define NOX_3DS_SC_MAX_CANDIDATES      24     /* stack-only top-K candidate buffer */
+#define NOX_3DS_SC_MAX_LOS_CHECKS      8      /* cap lazy LoS fallback checks for O3DS perf */
 #define NOX_3DS_SC_FALLBACK_MIN_DIST   105.0f /* safe min fallback cast dist when Circle Pad tilted */
 #define NOX_3DS_SC_FALLBACK_STATIC_DIST 120.0f /* safe default cast dist when stationary (avoids self-damage) */
 #define NOX_3DS_SC_FALLBACK_MAX_DIST   220.0f /* max free-aim fallback cast dist along tilt */

@@ -465,7 +465,9 @@ static bool nox_3ds_smart_cast_find_target(int hero_wx, int hero_wy,
     if (ctx.count == 0)
         return false;
 
-    for (int step = 0; step < ctx.count; ++step) {
+    int max_steps = (ctx.count < NOX_3DS_SC_MAX_LOS_CHECKS)
+                    ? ctx.count : NOX_3DS_SC_MAX_LOS_CHECKS;
+    for (int step = 0; step < max_steps; ++step) {
         int best_idx = step;
         for (int j = step + 1; j < ctx.count; ++j) {
             if (ctx.cands[j].score > ctx.cands[best_idx].score)
@@ -483,13 +485,14 @@ static bool nox_3ds_smart_cast_find_target(int hero_wx, int hero_wy,
         if (!sub_4984B0(cand->dr))
             continue;
 
-        /* 2. Direct hero->target wall-tile DDA LoS (flags=4 avoids server wall-obj ptrs) */
+        /* 2. Direct hero->target wall-tile DDA LoS (flags=68 = 0x40|0x04: avoids
+         *    server wall-obj ptrs while allowing shots through see-through grates/windows) */
         {
             float ray[4] = {
                 (float)hero_wx, (float)hero_wy,
                 (float)cand->wx, (float)cand->wy
             };
-            if (!sub_535250(ray, NULL, NULL, 4))
+            if (!sub_535250(ray, NULL, NULL, 68))
                 continue;
         }
 
@@ -1336,10 +1339,26 @@ void nox_3ds_input_process_hybrid(void)
                         g_aim_lock_smart_cast   = false;
                     }
                 } else if (r_is_held && g_aim_lock_active && g_aim_lock_smart_cast) {
-                    /* Keep holding R on a non-C-Stick Smart Cast target */
-                    uint32_t floor_ms = now_ms + 100u;
-                    if ((int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
-                        g_aim_lock_until_ms = floor_ms;
+                    /* Refresh non-C-Stick Smart Cast target while holding R so we track
+                     * moving targets and release cleanly if the target dies or leaves cone. */
+                    int twx = 0, twy = 0;
+                    float ax = (cpad_mag > 0.0f) ? cpad_nx : g_aim_dir_x;
+                    float ay = (cpad_mag > 0.0f) ? cpad_ny : g_aim_dir_y;
+                    if (!hero_dead && nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, ax, ay,
+                            NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL)) {
+                        uint32_t floor_ms = now_ms + 100u;
+                        if ((int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
+                            g_aim_lock_until_ms = floor_ms;
+                        g_aim_lock_wx     = twx;
+                        g_aim_lock_wy     = twy;
+                        g_aim_lock_orient = orientation_from_vec((float)(twx - hero_wx),
+                                                                 (float)(twy - hero_wy));
+                    } else {
+                        g_aim_lock_active       = false;
+                        g_aim_lock_world_pinned = false;
+                        g_aim_lock_smart_cast   = false;
+                    }
                 } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
                     /* Player released L or C-Stick (or snapped via Circle Pad Smart Cast):
                      * preserve the latched world target / aim until swing/cast finishes. */
