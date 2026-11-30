@@ -1447,8 +1447,12 @@ int __cdecl sub_42D6B0(_DWORD *a3, int a4)
           /* Bottom-screen touchscreen clicks never trigger Top-Screen world actions */
           if (nox_3ds_input_is_bottom_touch_frame())
             break;
-#endif
+          /* When Smart Cast locked a hostile target on R, always attack instead of
+           * accidentally picking up nearby floor items or toggling adjacent doors. */
+          v9 = nox_3ds_input_is_smart_cast_locked() ? 0 : sub_477620();
+#else
           v9 = sub_477620();
+#endif
           switch ( v9 )
           {
             case 3:
