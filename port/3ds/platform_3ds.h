@@ -49,10 +49,21 @@ extern "C" {
 #define NOX_3DS_BOT_BG_RGB555   ((uint16_t)((2u << 10) | (2u << 5) | 2u))
 
 /* C-Stick aiming geometry (in 640x384 Top Screen logical pixels; 1.6x physical) */
-#define NOX_3DS_AIM_CLOSE_RADIUS    24.0f /* ~15px physical tight radius around hero */
-#define NOX_3DS_FREE_AIM_SPEED      18.0f /* max px/frame when L ranged aim held */
-#define NOX_3DS_AIM_FRICTION_MIN    0.28f /* min speed scale when reticle crosses hostile/item */
-#define NOX_3DS_AIM_FRICTION_RADIUS 36.0f /* world-px hostile friction bubble around reticle */
+#define NOX_3DS_AIM_CLOSE_RADIUS       24.0f /* ~15px physical tight radius around hero */
+#define NOX_3DS_FREE_AIM_SPEED         18.0f /* max px/frame when L ranged aim held */
+#define NOX_3DS_AIM_FRICTION_MIN       0.28f /* min speed scale when reticle crosses hostile/item */
+#define NOX_3DS_AIM_FRICTION_RADIUS    36.0f /* world-px hostile friction bubble around reticle */
+
+/* Smart Cast cone auto-targeting tunables (dot-product cone + weighted score) */
+#define NOX_3DS_SC_CSTICK_MIN_DOT      0.906f /* ~25 deg half-angle: tight cone for C-Stick weapons */
+#define NOX_3DS_SC_CPAD_MIN_DOT        0.707f /* ~45 deg half-angle: wide cone for Circle Pad abilities */
+#define NOX_3DS_SC_MAX_RANGE_PX        280.0f /* max world-px target acquisition radius */
+#define NOX_3DS_SC_WEIGHT_AIM          0.78f  /* weight on dot(aim_dir, to_target_dir) */
+#define NOX_3DS_SC_WEIGHT_DIST         0.22f  /* weight on (1.0f - dist / max_range) */
+#define NOX_3DS_SC_MAX_CANDIDATES      24     /* stack-only top-K candidate buffer */
+#define NOX_3DS_SC_FALLBACK_MIN_DIST   48.0f  /* min fallback cast dist when Circle Pad is tilted */
+#define NOX_3DS_SC_FALLBACK_MAX_DIST   220.0f /* max free-aim fallback cast dist along tilt */
+#define NOX_3DS_CPAD_FREE_AIM_MAX_RAD  220.0  /* Circle Pad free-aim max radius in src/input.c (was 180) */
 
 /* =========================================================================
  * 2. Hardware Lifecycle, Paths & Diagnostics (platform_3ds.c)

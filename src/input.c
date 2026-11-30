@@ -1778,7 +1778,11 @@ int __cdecl sub_42D6B0(_DWORD *a3, int a4)
 #endif
             {
                 const double min_radius = 24.0;
+#ifdef __3DS__
+                const double max_radius = NOX_3DS_CPAD_FREE_AIM_MAX_RAD;
+#else
                 const double max_radius = 180.0;
+#endif
                 double radius = min_radius + g_thumbstick_mag * (max_radius - min_radius);
 
                 ang = (((double)move_orient / 128.0) - 1.0) * M_PI;
@@ -1788,6 +1792,15 @@ int __cdecl sub_42D6B0(_DWORD *a3, int a4)
 
                 screen_x += (int)lrint(dx);
                 screen_y += (int)lrint(dy);
+#ifdef __3DS__
+                if (vp && (vp[2] - vp[0]) > 0 && (vp[3] - vp[1]) > 0)
+                {
+                    if (screen_x < vp[0]) screen_x = vp[0];
+                    if (screen_x > vp[2]) screen_x = vp[2];
+                    if (screen_y < vp[1]) screen_y = vp[1];
+                    if (screen_y > vp[3]) screen_y = vp[3];
+                }
+#endif
             }
         }
         else if (g_radial_aim_active)

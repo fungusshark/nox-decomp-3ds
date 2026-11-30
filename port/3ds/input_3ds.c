@@ -28,10 +28,12 @@ extern char *sub_437250(void);         /* gameplay viewport rect [l,t,r,b,...] *
 extern int sub_46AAB0(void *a1, int a2, int a3); /* GUI widget point-in-rect hit test */
 extern int sub_46ACC0(int a1);                   /* GUI widget hidden check */
 extern int sub_477600(void);                     /* dragging inventory item / spell icon */
+extern int sub_477620(void);                     /* hovered world cursor mode (3=pickup, 4=use, 13=talk) */
 extern void sub_473970(nox_3ds_i2_t *dst, nox_3ds_i2_t *src); /* screen -> world coords */
 extern void sub_435670(nox_3ds_i2_t *dst);                    /* local hero world coords */
 extern void sub_49AB00(nox_3ds_i4_t *box, void (*cb)(int, int), int userdata); /* client drawable spatial query */
 extern int sub_4984B0(int dr);                   /* client drawable visible / LOS check */
+extern int sub_535250(void *ray_f4, void *hit_f2, void *wall_i2, char flags); /* wall-tile DDA LOS raycast */
 extern int sub_4356C0(int dr, char enchant);     /* client drawable enchant check (0=invis, 21=infravision) */
 extern int sub_419150(int team_a, int team_b);   /* same-team check */
 extern int sub_4C3220(int dr);                   /* owned conjurer summon check */
@@ -79,6 +81,7 @@ static int   g_world_aim_orient = 64;   /* south */
  * to the aim reticle when attacking/casting while moving with the Circle Pad). */
 static bool     g_aim_lock_active       = false;
 static bool     g_aim_lock_world_pinned = false;
+static bool     g_aim_lock_smart_cast   = false;
 static uint32_t g_aim_lock_until_ms     = 0;
 static int      g_aim_lock_orient       = 64;
 static int      g_aim_lock_x            = NOX_3DS_LOGICAL_W / 2;
@@ -303,6 +306,203 @@ static float compute_aim_friction_scale(float cnx, float cny)
     return scale;
 }
 
+/* =========================================================================
+ * Smart Cast Cone Auto-Targeting (ARM11-friendly, lazy LoS on top score)
+ * ========================================================================= */
+typedef struct {
+    int   dr;
+    int   wx;
+    int   wy;
+    float score;
+} smart_cast_cand_t;
+
+typedef struct {
+    int   hero_wx;
+    int   hero_wy;
+    int   local_dr;
+    int   local_infravision;
+    float aim_nx;
+    float aim_ny;
+    float min_dot_sq;
+    float max_range_sq;
+    int   count;
+    smart_cast_cand_t cands[NOX_3DS_SC_MAX_CANDIDATES];
+} smart_cast_ctx_t;
+
+static void smart_cast_insert_cand(smart_cast_ctx_t *ctx, int dr, int wx, int wy, float score)
+{
+    int n = ctx->count;
+    if (n < NOX_3DS_SC_MAX_CANDIDATES) {
+        ctx->cands[n].dr    = dr;
+        ctx->cands[n].wx    = wx;
+        ctx->cands[n].wy    = wy;
+        ctx->cands[n].score = score;
+        ctx->count = n + 1;
+        return;
+    }
+
+    int min_idx = 0;
+    float min_score = ctx->cands[0].score;
+    for (int i = 1; i < NOX_3DS_SC_MAX_CANDIDATES; ++i) {
+        if (ctx->cands[i].score < min_score) {
+            min_score = ctx->cands[i].score;
+            min_idx = i;
+        }
+    }
+    if (score > min_score) {
+        ctx->cands[min_idx].dr    = dr;
+        ctx->cands[min_idx].wx    = wx;
+        ctx->cands[min_idx].wy    = wy;
+        ctx->cands[min_idx].score = score;
+    }
+}
+
+static void smart_cast_collect_cb(int dr, int userdata)
+{
+    smart_cast_ctx_t *ctx = (smart_cast_ctx_t *)(uintptr_t)userdata;
+    const uint8_t *base;
+    uint32_t cls, obj_flags, subcls;
+    int tx, ty;
+    float dx, dy, d2, dot_raw, dist, dot, norm_dist, score;
+
+    if (!dr || dr == ctx->local_dr)
+        return;
+
+    base = (const uint8_t *)(uintptr_t)dr;
+
+    /* Hostile unit pre-filter: monsters (0x2) and players (0x4), alive (not 0x8000) */
+    cls = nox_read_u32(base + 112);
+    if ((cls & 0x6u) == 0)
+        return;
+
+    obj_flags = nox_read_u32(base + 120);
+    if (obj_flags & 0x8000u)
+        return;
+
+    /* Ground-plane world coordinates (matches 0xAC server aiming & DDA raycast).
+     * Reject out-of-range and out-of-cone candidates BEFORE VFP sqrt/VDIV or engine calls. */
+    tx = nox_read_s32(base + 12);
+    ty = nox_read_s32(base + 16);
+    dx = (float)(tx - ctx->hero_wx);
+    dy = (float)(ty - ctx->hero_wy);
+    d2 = dx * dx + dy * dy;
+
+    if (d2 < 4.0f || d2 > ctx->max_range_sq)
+        return;
+
+    dot_raw = dx * ctx->aim_nx + dy * ctx->aim_ny;
+    if (dot_raw <= 0.0f)
+        return;
+
+    if ((dot_raw * dot_raw) < (ctx->min_dot_sq * d2))
+        return;
+
+    /* Respect invisibility & infravision (never leak hidden enemies) */
+    if (sub_4356C0(dr, 0) && !ctx->local_infravision)
+        return;
+
+    if (cls & 0x2u) {
+        /* Skip friendly NPCs/shopkeepers, corpses (state 10), and own summons */
+        subcls = nox_read_u32(base + 116);
+        if (subcls & 0x4008u)
+            return;
+        if (nox_read_u32(base + 276) == 10u)
+            return;
+        if (sub_4C3220(dr))
+            return;
+    }
+
+    if (cls & 0x4u) {
+        /* Skip observers/spectators */
+        int net_code = nox_read_s32(base + 128);
+        char *pinfo = sub_417040(net_code);
+        if (!pinfo || (pinfo[3680] & 1))
+            return;
+    }
+
+    /* Skip same-team allies */
+    if (ctx->local_dr && sub_419150(ctx->local_dr + 24, dr + 24))
+        return;
+
+    dist      = nox_3ds_vsqrtf_pos(d2);
+    dot       = dot_raw / dist;
+    norm_dist = dist * (1.0f / NOX_3DS_SC_MAX_RANGE_PX);
+    score     = (NOX_3DS_SC_WEIGHT_AIM * dot) + (NOX_3DS_SC_WEIGHT_DIST * (1.0f - norm_dist));
+
+    smart_cast_insert_cand(ctx, dr, tx, ty, score);
+}
+
+/*
+ * Evaluates hostile entities inside the directional cone (dot >= min_dot) and
+ * returns the highest-scoring candidate that passes client visibility & wall LoS.
+ * LoS checks run lazily in descending score order to save ARM11 CPU cycles.
+ */
+static bool nox_3ds_smart_cast_find_target(int hero_wx, int hero_wy,
+                                           float aim_nx, float aim_ny,
+                                           float min_dot,
+                                           int *out_wx, int *out_wy, int *out_dr)
+{
+    int local_dr = (int)nox_read_u32(&byte_5D4594[2614252]);
+    int qpad = (int)ceilf(NOX_3DS_SC_MAX_RANGE_PX) + 16;
+    nox_3ds_i4_t box;
+    smart_cast_ctx_t ctx;
+
+    ctx.hero_wx           = hero_wx;
+    ctx.hero_wy           = hero_wy;
+    ctx.local_dr          = local_dr;
+    ctx.local_infravision = (local_dr && sub_4356C0(local_dr, 21)) ? 1 : 0;
+    ctx.aim_nx            = aim_nx;
+    ctx.aim_ny            = aim_ny;
+    ctx.min_dot_sq        = min_dot * min_dot;
+    ctx.max_range_sq      = NOX_3DS_SC_MAX_RANGE_PX * NOX_3DS_SC_MAX_RANGE_PX;
+    ctx.count             = 0;
+
+    box.x0 = hero_wx - qpad;
+    box.y0 = hero_wy - qpad;
+    box.x1 = hero_wx + qpad;
+    box.y1 = hero_wy + qpad;
+    sub_49AB00(&box, smart_cast_collect_cb, (int)(uintptr_t)&ctx);
+
+    if (ctx.count == 0)
+        return false;
+
+    for (int step = 0; step < ctx.count; ++step) {
+        int best_idx = step;
+        for (int j = step + 1; j < ctx.count; ++j) {
+            if (ctx.cands[j].score > ctx.cands[best_idx].score)
+                best_idx = j;
+        }
+        if (best_idx != step) {
+            smart_cast_cand_t tmp = ctx.cands[step];
+            ctx.cands[step]       = ctx.cands[best_idx];
+            ctx.cands[best_idx]   = tmp;
+        }
+
+        const smart_cast_cand_t *cand = &ctx.cands[step];
+
+        /* 1. Client fog-of-war / viewport visibility polygon check */
+        if (!sub_4984B0(cand->dr))
+            continue;
+
+        /* 2. Direct hero->target wall-tile DDA LoS (flags=4 avoids server wall-obj ptrs) */
+        {
+            float ray[4] = {
+                (float)hero_wx, (float)hero_wy,
+                (float)cand->wx, (float)cand->wy
+            };
+            if (!sub_535250(ray, NULL, NULL, 4))
+                continue;
+        }
+
+        if (out_wx) *out_wx = cand->wx;
+        if (out_wy) *out_wy = cand->wy;
+        if (out_dr) *out_dr = cand->dr;
+        return true;
+    }
+
+    return false;
+}
+
 static float read_env_float(const char *name, float defv, float lo, float hi)
 {
     const char *s = getenv(name);
@@ -461,6 +661,7 @@ void nox_3ds_input_init(void)
     g_world_aim_orient  = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
     g_aim_lock_active       = false;
     g_aim_lock_world_pinned = false;
+    g_aim_lock_smart_cast   = false;
     g_aim_lock_until_ms     = 0;
     g_aim_lock_orient       = g_world_aim_orient;
     g_aim_lock_x            = g_in.world_aim_x;
@@ -866,6 +1067,20 @@ void nox_3ds_input_process_hybrid(void)
         bool cstick_active = compute_cstick_curved(&cnx, &cny, &cmag);
         g_cstick_or_r_active = (cstick_active || l_held);
 
+        /* Precompute Circle Pad unit direction and normalized tilt magnitude (0..1 above 0.18 dz) */
+        float cpad_lx = (float)g_in.cpad_x / 156.0f;
+        float cpad_ly = -(float)g_in.cpad_y / 156.0f;
+        float cpad_raw_mag = nox_3ds_vsqrtf_pos(cpad_lx * cpad_lx + cpad_ly * cpad_ly);
+        float cpad_nx = g_aim_dir_x;
+        float cpad_ny = g_aim_dir_y;
+        float cpad_mag = 0.0f;
+        if (cpad_raw_mag > 0.18f) {
+            float clamped = (cpad_raw_mag > 1.0f) ? 1.0f : cpad_raw_mag;
+            cpad_nx  = cpad_lx / cpad_raw_mag;
+            cpad_ny  = cpad_ly / cpad_raw_mag;
+            cpad_mag = (clamped - 0.18f) / (1.0f - 0.18f);
+        }
+
         if (l_held) {
             if (g_in.touch_active) {
                 /* TRACKPAD MODE: Match exact bottom touch scaled location directly */
@@ -936,35 +1151,23 @@ void nox_3ds_input_process_hybrid(void)
                 g_aim_dir_x = cnx;
                 g_aim_dir_y = cny;
                 g_world_aim_orient = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
-            } else {
+            } else if (cpad_raw_mag > 0.25f) {
                 /* When walking with Circle Pad and not touching C-Stick, smoothly
                  * keep the ~18px close-aim probe directly ahead of the hero so
                  * adjacent doors, chests, and items highlight naturally! */
-                float lx = (float)g_in.cpad_x / 156.0f;
-                float ly = -(float)g_in.cpad_y / 156.0f;
-                float lmag = sqrtf(lx * lx + ly * ly);
-                if (lmag > 0.25f) {
-                    g_aim_dir_x = lx / lmag;
-                    g_aim_dir_y = ly / lmag;
-                    g_world_aim_orient = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
-                }
+                g_aim_dir_x = cpad_nx;
+                g_aim_dir_y = cpad_ny;
+                g_world_aim_orient = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
             }
 
             float r = g_in.cstick_cfg.close_radius;
-            if (cstick_active) {
+            if (cstick_active && cpad_mag > 0.0f) {
                 /* When moving with Circle Pad + aiming with C-Stick, project the
                  * directional arrow cursor along the C-Stick angle using the
-                 * Circle Pad's magnitude (42..130 px). When stationary, keep the
+                 * Circle Pad's magnitude (42..170 px). When stationary, keep the
                  * close-aim probe at close_radius (24 px) so adjacent interactables
                  * hover and the hero's facing itself shows aim direction. */
-                float lx = (float)g_in.cpad_x / 156.0f;
-                float ly = -(float)g_in.cpad_y / 156.0f;
-                float lmag = sqrtf(lx * lx + ly * ly);
-                if (lmag > 1.0f) lmag = 1.0f;
-                if (lmag > 0.18f) {
-                    float u = (lmag - 0.18f) / (1.0f - 0.18f);
-                    r = 42.0f + u * 88.0f;
-                }
+                r = 42.0f + cpad_mag * 128.0f;
             }
             int ax = cx + (int)lrintf(g_aim_dir_x * r);
             int ay = cy + (int)lrintf(g_aim_dir_y * r);
@@ -979,11 +1182,14 @@ void nox_3ds_input_process_hybrid(void)
             g_free_aim_y = (float)ay;
         }
 
-        /* Auto-flick aim-override lock: when explicit aim (L or C-Stick) is active
-         * and the player presses/holds R (attack) or a Spell/Ability button
-         * (A/B/X/Y/D-Down), temporarily lock orientation + exact 0xAC coordinates
-         * to the reticle so attacks/spells fire toward the reticle rather than
-         * the Circle Pad movement direction. */
+        /* Auto-flick aim-override lock + Smart Cast cone auto-targeting:
+         *  - Weapons (R): tighter C-Stick cone (NOX_3DS_SC_CSTICK_MIN_DOT).
+         *  - Abilities/Spells (A/B/X/Y/D-Down): wider Circle Pad cone
+         *    (NOX_3DS_SC_CPAD_MIN_DOT), or tighter cone if C-Stick is active.
+         *  - Bypasses Smart Cast when L is held (L free-aim / L+Spell self-cast)
+         *    or when R hovers a pickup/door/NPC interactable.
+         *  - Falls back to Circle Pad tilt-magnitude distance when no LoS target
+         *    lies inside the cone. */
         {
             const uint32_t spell_mask  = NOX_3DS_KEY_A | NOX_3DS_KEY_B |
                                          NOX_3DS_KEY_X | NOX_3DS_KEY_Y | NOX_3DS_KEY_DDOWN;
@@ -995,72 +1201,293 @@ void nox_3ds_input_process_hybrid(void)
             bool was_locked  = g_aim_lock_active;
             bool moving_now  = nox_3ds_input_is_cpad_move_active() ||
                                nox_3ds_input_is_touch_move_active();
+            bool hero_dead   = (local_dr == 0 ||
+                                (nox_read_u32((const uint8_t *)(uintptr_t)local_dr + 120) & 0x8000u) != 0);
             uint32_t now_ms  = SDL_GetTicks();
 
-            if (g_cstick_or_r_active) {
-                if (r_down || spell_down) {
+            if (r_down || hero_dead) {
+                g_spell_pin_active    = false;
+                g_spell_pin_saw_chant = false;
+            }
+
+            /* --- A. Primary Weapon Trigger (R) --- */
+            if (r_down) {
+                bool sc_hit = false;
+                int twx = 0, twy = 0;
+
+                if (!hero_dead && !l_held) {
+                    int cid = sub_477620();
+                    bool hovering_interact = (cid == 3 || cid == 4 || cid == 13);
+                    if (!hovering_interact) {
+                        float ax = cstick_active ? cnx : (cpad_mag > 0.0f ? cpad_nx : g_aim_dir_x);
+                        float ay = cstick_active ? cny : (cpad_mag > 0.0f ? cpad_ny : g_aim_dir_y);
+                        sc_hit = nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, ax, ay,
+                            NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL);
+                    }
+                }
+
+                if (sc_hit || g_cstick_or_r_active) {
                     /* When flicking out of movement with R, defer the synthetic
                      * LMB-down by ~1.6 server ticks (55ms) so Nox's server syncs
                      * dir1 = dir2 = aim_lock_orient BEFORE sub_53F8E0 fires
                      * instant weapons (Fireball Staff / Wands / Staffs). */
-                    bool need_r_defer = (r_down && !was_locked && moving_now);
-                    uint32_t dur_ms   = r_down ? (need_r_defer ? 275u : 220u) : 180u;
+                    bool need_r_defer = (!was_locked && moving_now);
+                    uint32_t dur_ms   = need_r_defer ? 275u : 220u;
                     uint32_t target   = now_ms + dur_ms;
                     if (!g_aim_lock_active || (int32_t)(target - g_aim_lock_until_ms) > 0)
                         g_aim_lock_until_ms = target;
-                    g_aim_lock_world_pinned = l_held;
-                    g_aim_lock_wx     = cam_ox + g_in.world_aim_x;
-                    g_aim_lock_wy     = cam_oy + g_in.world_aim_y;
-                    g_aim_lock_orient = g_world_aim_orient;
-                    g_aim_lock_x      = g_in.world_aim_x;
-                    g_aim_lock_y      = g_in.world_aim_y;
-                    g_aim_lock_active = true;
+
+                    if (sc_hit) {
+                        g_aim_lock_world_pinned = true;
+                        g_aim_lock_smart_cast   = true;
+                        g_aim_lock_wx           = twx;
+                        g_aim_lock_wy           = twy;
+                        g_aim_lock_orient       = orientation_from_vec((float)(twx - hero_wx),
+                                                                       (float)(twy - hero_wy));
+                        g_aim_lock_active       = true;
+                    } else {
+                        g_aim_lock_world_pinned = l_held;
+                        g_aim_lock_smart_cast   = false;
+                        g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                        g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                        g_aim_lock_orient       = g_world_aim_orient;
+                        g_aim_lock_x            = g_in.world_aim_x;
+                        g_aim_lock_y            = g_in.world_aim_y;
+                        g_aim_lock_active       = true;
+                    }
+
                     if (need_r_defer) {
                         g_r_defer_active       = true;
                         g_r_defer_quicktap     = false;
                         g_r_defer_release_next = false;
                         g_r_defer_fire_ms      = now_ms + 55u;
-                    } else if (r_down) {
+                    } else {
                         g_r_defer_release_next = false;
                     }
-                } else if (combat_held) {
-                    if (r_is_held) {
-                        uint32_t floor_ms = now_ms + 100u;
-                        if (!g_aim_lock_active || (int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
-                            g_aim_lock_until_ms = floor_ms;
-                    }
-                    g_aim_lock_world_pinned = l_held;
-                    g_aim_lock_wx     = cam_ox + g_in.world_aim_x;
-                    g_aim_lock_wy     = cam_oy + g_in.world_aim_y;
-                    g_aim_lock_orient = g_world_aim_orient;
-                    g_aim_lock_x      = g_in.world_aim_x;
-                    g_aim_lock_y      = g_in.world_aim_y;
-                    g_aim_lock_active = true;
-                } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
-                    /* Track live reticle adjustments while finishing the post-tap window */
-                    if (l_held) {
+                } else {
+                    g_aim_lock_smart_cast  = false;
+                    g_r_defer_release_next = false;
+                }
+            } else if (!spell_down) {
+                /* --- B. Continuous R Hold & Post-Tap Aim-Lock Maintenance --- */
+                if (r_is_held && cstick_active && !l_held && !hero_dead) {
+                    int twx = 0, twy = 0;
+                    uint32_t floor_ms = now_ms + 100u;
+                    if (!g_aim_lock_active || (int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
+                        g_aim_lock_until_ms = floor_ms;
+
+                    if (nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, cnx, cny,
+                            NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL)) {
                         g_aim_lock_world_pinned = true;
-                        g_aim_lock_wx = cam_ox + g_in.world_aim_x;
-                        g_aim_lock_wy = cam_oy + g_in.world_aim_y;
+                        g_aim_lock_smart_cast   = true;
+                        g_aim_lock_wx           = twx;
+                        g_aim_lock_wy           = twy;
+                        g_aim_lock_orient       = orientation_from_vec((float)(twx - hero_wx),
+                                                                       (float)(twy - hero_wy));
+                        g_aim_lock_active       = true;
+                    } else {
+                        g_aim_lock_world_pinned = false;
+                        g_aim_lock_smart_cast   = false;
+                        g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                        g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                        g_aim_lock_orient       = g_world_aim_orient;
+                        g_aim_lock_x            = g_in.world_aim_x;
+                        g_aim_lock_y            = g_in.world_aim_y;
+                        g_aim_lock_active       = true;
                     }
-                    g_aim_lock_orient = g_world_aim_orient;
-                    g_aim_lock_x      = g_in.world_aim_x;
-                    g_aim_lock_y      = g_in.world_aim_y;
+                } else if (g_cstick_or_r_active) {
+                    if (combat_held) {
+                        if (r_is_held) {
+                            uint32_t floor_ms = now_ms + 100u;
+                            if (!g_aim_lock_active || (int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
+                                g_aim_lock_until_ms = floor_ms;
+                        }
+                        if (!g_aim_lock_smart_cast || l_held) {
+                            g_aim_lock_world_pinned = l_held;
+                            g_aim_lock_smart_cast   = false;
+                            g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                            g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                            g_aim_lock_orient       = g_world_aim_orient;
+                            g_aim_lock_x            = g_in.world_aim_x;
+                            g_aim_lock_y            = g_in.world_aim_y;
+                        }
+                        g_aim_lock_active = true;
+                    } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
+                        /* Preserve Smart Cast lock through post-tap / 55ms defer window;
+                         * otherwise track live reticle adjustments while finishing tap. */
+                        if (!g_aim_lock_smart_cast || l_held) {
+                            if (l_held) {
+                                g_aim_lock_world_pinned = true;
+                                g_aim_lock_smart_cast   = false;
+                                g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                                g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                            }
+                            g_aim_lock_orient = g_world_aim_orient;
+                            g_aim_lock_x      = g_in.world_aim_x;
+                            g_aim_lock_y      = g_in.world_aim_y;
+                        }
+                    } else {
+                        g_aim_lock_active       = false;
+                        g_aim_lock_world_pinned = false;
+                        g_aim_lock_smart_cast   = false;
+                    }
+                } else if (r_is_held && g_aim_lock_active && g_aim_lock_smart_cast) {
+                    /* Keep holding R on a non-C-Stick Smart Cast target */
+                    uint32_t floor_ms = now_ms + 100u;
+                    if ((int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
+                        g_aim_lock_until_ms = floor_ms;
+                } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
+                    /* Player released L or C-Stick (or snapped via Circle Pad Smart Cast):
+                     * preserve the latched world target / aim until swing/cast finishes. */
                 } else {
                     g_aim_lock_active       = false;
                     g_aim_lock_world_pinned = false;
+                    g_aim_lock_smart_cast   = false;
                 }
-            } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
-                /* Player released L or C-Stick immediately after tapping attack/spell:
-                 * preserve the latched world target / aim until the swing/shot finishes. */
-            } else {
-                g_aim_lock_active       = false;
-                g_aim_lock_world_pinned = false;
             }
 
-            /* Dynamically re-aim world-pinned L-lock from the hero's live position
-             * (plus 1 tick of braking slide momentum) to the exact world reticle tile
-             * so shots stay dead-on the reticle even when flicking out of a full sprint. */
+            /* --- C. World-Pinned Spell / Ability Cast Trigger ("Cast Anchor" + Smart Cast) ---
+             * The server snapshots 0xAC only when a spell's phoneme chant
+             * finishes. Track Nox's real client chant state byte_5D4594[1303504]
+             * (which stays non-zero across ALL phonemes even when you start
+             * running on the Circle Pad and anim flips from 21 to 6!) so early
+             * dodging never drags Meteor / Fist / Ring of Fire / Wall with you. */
+            if (!hero_dead && spell_down) {
+                if (l_held) {
+                    /* L + Spell (Invert / Self-Cast) or L manual free-aim: bypass Smart Cast */
+                    uint32_t target = now_ms + 180u;
+                    if (!g_aim_lock_active || (int32_t)(target - g_aim_lock_until_ms) > 0)
+                        g_aim_lock_until_ms = target;
+                    g_aim_lock_world_pinned = true;
+                    g_aim_lock_smart_cast   = false;
+                    g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                    g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                    g_aim_lock_orient       = g_world_aim_orient;
+                    g_aim_lock_x            = g_in.world_aim_x;
+                    g_aim_lock_y            = g_in.world_aim_y;
+                    g_aim_lock_active       = true;
+
+                    g_spell_pin_wx        = cam_ox + g_in.world_aim_x;
+                    g_spell_pin_wy        = cam_oy + g_in.world_aim_y;
+                    g_spell_pin_active    = true;
+                    g_spell_pin_saw_chant = false;
+                    g_spell_pin_start_ms  = now_ms;
+                    g_spell_pin_tail_ms   = 0;
+                } else {
+                    float sc_ax      = cstick_active ? cnx : (cpad_mag > 0.0f ? cpad_nx : g_aim_dir_x);
+                    float sc_ay      = cstick_active ? cny : (cpad_mag > 0.0f ? cpad_ny : g_aim_dir_y);
+                    float sc_min_dot = cstick_active ? NOX_3DS_SC_CSTICK_MIN_DOT : NOX_3DS_SC_CPAD_MIN_DOT;
+                    int twx = 0, twy = 0;
+
+                    if (nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, sc_ax, sc_ay, sc_min_dot, &twx, &twy, NULL)) {
+                        uint32_t dur_ms = cstick_active ? 180u : 150u;
+                        uint32_t target = now_ms + dur_ms;
+                        if (!g_aim_lock_active || (int32_t)(target - g_aim_lock_until_ms) > 0)
+                            g_aim_lock_until_ms = target;
+                        g_aim_lock_world_pinned = true;
+                        g_aim_lock_smart_cast   = true;
+                        g_aim_lock_wx           = twx;
+                        g_aim_lock_wy           = twy;
+                        g_aim_lock_orient       = orientation_from_vec((float)(twx - hero_wx),
+                                                                       (float)(twy - hero_wy));
+                        g_aim_lock_active       = true;
+
+                        g_spell_pin_wx        = twx;
+                        g_spell_pin_wy        = twy;
+                        g_spell_pin_active    = true;
+                        g_spell_pin_saw_chant = false;
+                        g_spell_pin_start_ms  = now_ms;
+                        g_spell_pin_tail_ms   = 0;
+                    } else {
+                        /* Fallback: no LoS target inside cone -> scale cast distance by
+                         * Circle Pad tilt magnitude (or tight standing pin when stationary). */
+                        float fb_dist = NOX_3DS_SC_FALLBACK_MIN_DIST +
+                            cpad_mag * (NOX_3DS_SC_FALLBACK_MAX_DIST - NOX_3DS_SC_FALLBACK_MIN_DIST);
+
+                        if (cstick_active) {
+                            uint32_t target = now_ms + 180u;
+                            if (!g_aim_lock_active || (int32_t)(target - g_aim_lock_until_ms) > 0)
+                                g_aim_lock_until_ms = target;
+                            g_aim_lock_world_pinned = false;
+                            g_aim_lock_smart_cast   = false;
+                            g_aim_lock_wx           = cam_ox + g_in.world_aim_x;
+                            g_aim_lock_wy           = cam_oy + g_in.world_aim_y;
+                            g_aim_lock_orient       = g_world_aim_orient;
+                            g_aim_lock_x            = g_in.world_aim_x;
+                            g_aim_lock_y            = g_in.world_aim_y;
+                            g_aim_lock_active       = true;
+
+                            if (cpad_mag > 0.0f) {
+                                g_spell_pin_wx = hero_wx + (int)lrintf(cnx * fb_dist);
+                                g_spell_pin_wy = hero_wy + (int)lrintf(cny * fb_dist);
+                            } else {
+                                g_spell_pin_wx = cam_ox + g_in.world_aim_x;
+                                g_spell_pin_wy = cam_oy + g_in.world_aim_y;
+                            }
+                        } else if (cpad_mag > 0.0f) {
+                            g_spell_pin_wx = hero_wx + (int)lrintf(cpad_nx * fb_dist);
+                            g_spell_pin_wy = hero_wy + (int)lrintf(cpad_ny * fb_dist);
+                        } else if (moving_now) {
+                            /* Touch-move without Circle Pad */
+                            g_spell_pin_wx = hero_wx + (int)lrintf(g_aim_dir_x * 160.0f);
+                            g_spell_pin_wy = hero_wy + (int)lrintf(g_aim_dir_y * 160.0f);
+                        } else {
+                            /* Stationary cast (+4px along facing avoids degenerate 0-length dir) */
+                            g_spell_pin_wx = hero_wx + (int)lrintf(g_aim_dir_x * 4.0f);
+                            g_spell_pin_wy = hero_wy + (int)lrintf(g_aim_dir_y * 4.0f);
+                        }
+                        g_spell_pin_active    = true;
+                        g_spell_pin_saw_chant = false;
+                        g_spell_pin_start_ms  = now_ms;
+                        g_spell_pin_tail_ms   = 0;
+                    }
+                }
+            } else if (g_spell_pin_active) {
+                bool is_chanting = (byte_5D4594[1303504] != 0);
+                uint32_t elapsed = now_ms - g_spell_pin_start_ms;
+
+                if (is_chanting) {
+                    g_spell_pin_saw_chant = true;
+                    g_spell_pin_tail_ms   = now_ms + 90u;
+                }
+
+                if ((g_spell_pin_saw_chant && !is_chanting &&
+                     (int32_t)(now_ms - g_spell_pin_tail_ms) >= 0) ||
+                    (!g_spell_pin_saw_chant && elapsed >= 280u) ||
+                    elapsed >= 1400u) {
+                    g_spell_pin_active    = false;
+                    g_spell_pin_saw_chant = false;
+                } else if (l_held && g_in.touch_active) {
+                    /* Deliberate mid-chant L+Touch trackpad aim updates the pin live */
+                    g_spell_pin_wx = cam_ox + g_in.world_aim_x;
+                    g_spell_pin_wy = cam_oy + g_in.world_aim_y;
+                } else if (cstick_active && !l_held) {
+                    /* Mid-chant C-Stick aim: track Smart Cast target in tight cone,
+                     * or update to live reticle/tilt distance if no target in cone. */
+                    int twx = 0, twy = 0;
+                    if (nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, cnx, cny,
+                            NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL)) {
+                        g_spell_pin_wx = twx;
+                        g_spell_pin_wy = twy;
+                    } else if (cpad_mag > 0.0f) {
+                        float fb_dist = NOX_3DS_SC_FALLBACK_MIN_DIST +
+                            cpad_mag * (NOX_3DS_SC_FALLBACK_MAX_DIST - NOX_3DS_SC_FALLBACK_MIN_DIST);
+                        g_spell_pin_wx = hero_wx + (int)lrintf(cnx * fb_dist);
+                        g_spell_pin_wy = hero_wy + (int)lrintf(cny * fb_dist);
+                    } else {
+                        g_spell_pin_wx = cam_ox + g_in.world_aim_x;
+                        g_spell_pin_wy = cam_oy + g_in.world_aim_y;
+                    }
+                }
+            }
+
+            /* Dynamically re-aim world-pinned lock (L-aim or Smart Cast) from the hero's
+             * live position (plus 1 tick of braking slide momentum) to the exact world
+             * target so shots stay dead-on even when flicking out of a full sprint. */
             if (g_aim_lock_active && g_aim_lock_world_pinned) {
                 int pred_hx = hero_wx + hero_vx;
                 int pred_hy = hero_wy + hero_vy;
@@ -1078,68 +1505,6 @@ void nox_3ds_input_process_hybrid(void)
                 g_aim_lock_x = sx;
                 g_aim_lock_y = sy;
             }
-
-            /* World-pinned spell cast target ("Cast Anchor"):
-             * The server snapshots 0xAC only when a spell's phoneme chant
-             * finishes. Track Nox's real client chant state byte_5D4594[1303504]
-             * (which stays non-zero across ALL phonemes even when you start
-             * running on the Circle Pad and anim flips from 21 to 6!) so early
-             * dodging never drags Meteor / Fist / Ring of Fire / Wall with you. */
-            bool hero_dead = (local_dr == 0 ||
-                              (nox_read_u32((const uint8_t *)(uintptr_t)local_dr + 120) & 0x8000u) != 0);
-            if (r_down || hero_dead) {
-                g_spell_pin_active    = false;
-                g_spell_pin_saw_chant = false;
-            }
-            if (!hero_dead && spell_down) {
-                if (g_cstick_or_r_active) {
-                    g_spell_pin_wx        = cam_ox + g_in.world_aim_x;
-                    g_spell_pin_wy        = cam_oy + g_in.world_aim_y;
-                    g_spell_pin_active    = true;
-                    g_spell_pin_saw_chant = false;
-                    g_spell_pin_start_ms  = now_ms;
-                    g_spell_pin_tail_ms   = 0;
-                } else if (!moving_now) {
-                    /* Pin right on player's standing spot (+4px along facing to avoid
-                     * degenerate 0-length vector on directional spells). */
-                    g_spell_pin_wx        = hero_wx + (int)lrintf(g_aim_dir_x * 4.0f);
-                    g_spell_pin_wy        = hero_wy + (int)lrintf(g_aim_dir_y * 4.0f);
-                    g_spell_pin_active    = true;
-                    g_spell_pin_saw_chant = false;
-                    g_spell_pin_start_ms  = now_ms;
-                    g_spell_pin_tail_ms   = 0;
-                } else {
-                    /* Already moving without L/C-Stick: pin current forward aim point
-                     * so reversing the Circle Pad mid-chant to dodge doesn't pull the
-                     * spell backward into your escape path. */
-                    g_spell_pin_wx        = hero_wx + (int)lrintf(g_aim_dir_x * 140.0f);
-                    g_spell_pin_wy        = hero_wy + (int)lrintf(g_aim_dir_y * 140.0f);
-                    g_spell_pin_active    = true;
-                    g_spell_pin_saw_chant = false;
-                    g_spell_pin_start_ms  = now_ms;
-                    g_spell_pin_tail_ms   = 0;
-                }
-            } else if (g_spell_pin_active) {
-                bool is_chanting = (byte_5D4594[1303504] != 0);
-                uint32_t elapsed = now_ms - g_spell_pin_start_ms;
-
-                if (is_chanting) {
-                    g_spell_pin_saw_chant = true;
-                    g_spell_pin_tail_ms   = now_ms + 90u;
-                }
-
-                if ((g_spell_pin_saw_chant && !is_chanting &&
-                     (int32_t)(now_ms - g_spell_pin_tail_ms) >= 0) ||
-                    (!g_spell_pin_saw_chant && elapsed >= 280u) ||
-                    elapsed >= 1400u) {
-                    g_spell_pin_active    = false;
-                    g_spell_pin_saw_chant = false;
-                } else if (cstick_active || (l_held && g_in.touch_active)) {
-                    /* Deliberate mid-chant C-Stick or L+Touch aim updates the pin live */
-                    g_spell_pin_wx = cam_ox + g_in.world_aim_x;
-                    g_spell_pin_wy = cam_oy + g_in.world_aim_y;
-                }
-            }
         }
 
         nox_ctrl_set_radial_aim(1, g_world_aim_orient, g_in.world_aim_x, g_in.world_aim_y);
@@ -1150,6 +1515,7 @@ void nox_3ds_input_process_hybrid(void)
         g_cstick_or_r_active = false;
         g_aim_lock_active = false;
         g_aim_lock_world_pinned = false;
+        g_aim_lock_smart_cast = false;
         g_aim_lock_until_ms = 0;
         g_r_defer_active = false;
         g_r_defer_quicktap = false;
@@ -1307,6 +1673,7 @@ void nox_3ds_input_reset_after_applet(void)
     g_prev_hero_valid = false;
     g_aim_lock_active = false;
     g_aim_lock_world_pinned = false;
+    g_aim_lock_smart_cast = false;
     g_aim_lock_until_ms = 0;
     g_r_defer_active = false;
     g_r_defer_quicktap = false;
