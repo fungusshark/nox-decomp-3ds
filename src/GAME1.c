@@ -51415,6 +51415,26 @@ int __cdecl sub_43C8F0(int a1, int a2, int a3)
   char v9[5]; // [esp+14h] [ebp-8h]
 
   v3 = sub_476F80();
+#ifdef __3DS__
+  {
+    int ov_wx = 0, ov_wy = 0;
+    if ( nox_3ds_input_get_spell_pin(&ov_wx, &ov_wy) )
+    {
+      if ( ov_wx < 1 ) ov_wx = 1;
+      if ( ov_wx > 65534 ) ov_wx = 65534;
+      if ( ov_wy < 1 ) ov_wy = 1;
+      if ( ov_wy > 65534 ) ov_wy = 65534;
+      a2 = ov_wx;
+      a3 = ov_wy;
+      v3 = 0; /* never let hovered entity override pinned spell world Y */
+    }
+    else if ( nox_3ds_input_get_net_cursor_override(&ov_wx, &ov_wy) )
+    {
+      a2 = ov_wx;
+      a3 = ov_wy;
+    }
+  }
+#endif
   v4 = sub_42CD50(&v8);
   if ( !(_BYTE)v8 )
     return 1;
@@ -53121,6 +53141,7 @@ LABEL_24:
 
         if ( do_present && world_mode &&
              (nox_3ds_input_is_ranged_aim_held() ||
+              (nox_3ds_input_is_cstick_or_r_active() && nox_3ds_input_is_cpad_move_active()) ||
               nox_3ds_input_is_touch_move_active() ||
               ((nox_3ds_get_world_cursor_id() != 0 && nox_3ds_get_world_cursor_id() != 14) &&
                !nox_3ds_input_is_bottom_touch_frame())) )
@@ -53136,6 +53157,11 @@ LABEL_24:
           }
           if ( nox_3ds_input_is_ranged_aim_held() && (aim_cid == 0 || aim_cid == 14) )
             aim_cid = 5; /* CursorTarget unless hovering an item or interactable object */
+          else if ( !nox_3ds_input_is_ranged_aim_held() &&
+                    nox_3ds_input_is_cstick_or_r_active() &&
+                    nox_3ds_input_is_cpad_move_active() &&
+                    aim_cid == 0 )
+            aim_cid = 14; /* Directional movement arrow cursor when moving + aiming with C-Stick */
           gm->field_0 = aim_x;
           gm->field_4 = aim_y;
           *(_DWORD *)&byte_5D4594[1097200] = aim_cid;

@@ -12,7 +12,10 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-/* Engine state queries (src/GAME1.c, src/GAME2.c, src/GAME_data.c) */
+/* Engine state queries (src/GAME1.c, src/GAME2.c, src/GAME3.c, src/GAME_data.c) */
+typedef struct { int x; int y; } nox_3ds_i2_t;
+typedef struct { int x0; int y0; int x1; int y1; } nox_3ds_i4_t;
+
 extern unsigned char byte_5D4594[];
 extern int sub_43C700(void);           /* world/map loaded */
 extern int sub_450560(void);           /* console text entry active */
@@ -25,6 +28,16 @@ extern char *sub_437250(void);         /* gameplay viewport rect [l,t,r,b,...] *
 extern int sub_46AAB0(void *a1, int a2, int a3); /* GUI widget point-in-rect hit test */
 extern int sub_46ACC0(int a1);                   /* GUI widget hidden check */
 extern int sub_477600(void);                     /* dragging inventory item / spell icon */
+extern void sub_473970(nox_3ds_i2_t *dst, nox_3ds_i2_t *src); /* screen -> world coords */
+extern void sub_435670(nox_3ds_i2_t *dst);                    /* local hero world coords */
+extern void sub_49AB00(nox_3ds_i4_t *box, void (*cb)(int, int), int userdata); /* client drawable spatial query */
+extern int sub_4984B0(int dr);                   /* client drawable visible / LOS check */
+extern int sub_4356C0(int dr, char enchant);     /* client drawable enchant check (0=invis, 21=infravision) */
+extern int sub_419150(int team_a, int team_b);   /* same-team check */
+extern int sub_4C3220(int dr);                   /* owned conjurer summon check */
+extern int sub_40A5C0(int a1);                   /* game-mode flag test (6144 = quest/arena bypass) */
+extern int sub_57B450(int *dr);                  /* pickup allowed by server rules (Advanced Rules) */
+extern char *sub_417040(int net_code);           /* client player_info lookup by net_code */
 
 /* Input injectors (src/input.c) */
 extern void nox_ctrl_inject_mouse_abs(int x, int y);
@@ -55,12 +68,240 @@ static bool  g_pending_direct_ip   = false;
 static int   g_lmb_owner           = LMB_OWNER_NONE;
 static int   g_touch_mode          = TOUCH_MODE_NONE;
 
-/* Top-screen world aiming state (always kept in 640x480 coords clamped to 400x240 viewport) */
+/* Top-screen world aiming state (always kept in 640x480 coords clamped to 640x384 viewport) */
 static float g_aim_dir_x        = 0.0f;
 static float g_aim_dir_y        = 1.0f; /* default facing south */
 static float g_free_aim_x       = (float)(NOX_3DS_LOGICAL_W / 2);
 static float g_free_aim_y       = (float)(NOX_3DS_LOGICAL_H / 2) + NOX_3DS_AIM_CLOSE_RADIUS;
 static int   g_world_aim_orient = 64;   /* south */
+
+/* Auto-flick attack/cast aim-override lock state (snaps orientation + exact 0xAC
+ * to the aim reticle when attacking/casting while moving with the Circle Pad). */
+static bool     g_aim_lock_active       = false;
+static bool     g_aim_lock_world_pinned = false;
+static uint32_t g_aim_lock_until_ms     = 0;
+static int      g_aim_lock_orient       = 64;
+static int      g_aim_lock_x            = NOX_3DS_LOGICAL_W / 2;
+static int      g_aim_lock_y            = NOX_3DS_LOGICAL_H / 2;
+static int      g_aim_lock_wx           = 0;
+static int      g_aim_lock_wy           = 0;
+
+/* 1-tick deferred R-click for instant weapons (Fireball Staff / Wands / Staffs):
+ * On Nox's server, case 1 sets dir2 (+126) while case 6 fires staffs immediately
+ * using dir1 (+124), which syncs from dir2 on the next 30 Hz server tick (~33ms).
+ * Deferring the synthetic LMB-down by 55ms when flicking out of movement lets
+ * dir1 sync to the reticle first and lets braking slide decay before firing. */
+static bool     g_r_defer_active        = false;
+static bool     g_r_defer_quicktap      = false;
+static bool     g_r_defer_release_next  = false;
+static uint32_t g_r_defer_fire_ms       = 0;
+
+/* World-anchored L-reticle camera scroll & live hero position/velocity tracking */
+static bool     g_prev_cam_valid        = false;
+static int      g_prev_cam_ox           = 0;
+static int      g_prev_cam_oy           = 0;
+static bool     g_prev_hero_valid       = false;
+static int      g_prev_hero_wx          = 0;
+static int      g_prev_hero_wy          = 0;
+
+/* World-pinned spell cast target ("Cast Anchor"):
+ * Holds 0xAC on the cast world spot throughout the server's phoneme chant
+ * (tracked via client chant state byte_5D4594[1303504], which stays non-zero
+ * across all phonemes even when the player starts running and anim flips to 6!). */
+static bool     g_spell_pin_active      = false;
+static bool     g_spell_pin_saw_chant   = false;
+static uint32_t g_spell_pin_start_ms    = 0;
+static uint32_t g_spell_pin_tail_ms     = 0;
+static int      g_spell_pin_wx          = 0;
+static int      g_spell_pin_wy          = 0;
+
+/* Networked 0xAC override (used by sub_43C8F0 so GAME1.c:46436 never clobbers
+ * src/input.c's Circle Pad walk/run speed projection). */
+static bool     g_net_cursor_override   = false;
+static int      g_net_cursor_wx         = 0;
+static int      g_net_cursor_wy         = 0;
+
+typedef struct {
+    int   reticle_wx;
+    int   reticle_wy;
+    int   local_dr;
+    int   local_infravision;
+    float best_enemy_d2;
+    float best_enemy_dx;
+    float best_enemy_dy;
+    bool  found_enemy;
+    float best_item_d2;
+    float best_item_dx;
+    float best_item_dy;
+    bool  found_item;
+} aim_friction_ctx_t;
+
+static void aim_friction_cb(int dr, int userdata)
+{
+    aim_friction_ctx_t *ctx = (aim_friction_ctx_t *)(uintptr_t)userdata;
+    const uint8_t *base;
+    uint32_t obj_flags, cls, subcls;
+    int tx, ty;
+    float dx, dy, d2;
+    bool is_unit, is_equip;
+
+    if (!dr || dr == ctx->local_dr)
+        return;
+
+    base = (const uint8_t *)(uintptr_t)dr;
+
+    /* Fast integer pre-filter: players (0x4), monsters (0x2), or ground
+     * pickups (PICKUP 0x80000000, filtered by server rules below). */
+    cls = nox_read_u32(base + 112);
+    is_unit  = (cls & 0x6u) != 0;
+    is_equip = ((cls & 0x80000000u) != 0);
+    if (!is_unit && !is_equip)
+        return;
+
+    obj_flags = nox_read_u32(base + 120);
+    if (obj_flags & 0x8000u)
+        return;
+
+    /* Reject out-of-range drawables BEFORE calling any engine helpers (LOS/team/invis).
+     * Target the base of the character (center of selection highlight circle / hitbox). */
+    tx = nox_read_s32(base + 12);
+    ty = nox_read_s32(base + 16) - (int)nox_read_s16(base + 104);
+    dx = (float)(tx - ctx->reticle_wx);
+    dy = (float)(ty - ctx->reticle_wy);
+    d2 = dx * dx + dy * dy;
+
+    if (is_unit) {
+        if (d2 >= ctx->best_enemy_d2)
+            return;
+
+        /* Respect invisibility & infravision (never leak hidden enemies) */
+        if (sub_4356C0(dr, 0) && !ctx->local_infravision)
+            return;
+
+        if (cls & 0x2u) {
+            /* Skip friendly NPCs/shopkeepers, corpses (state 10), and own summons */
+            subcls = nox_read_u32(base + 116);
+            if (subcls & 0x4008u)
+                return;
+            if (nox_read_u32(base + 276) == 10u)
+                return;
+            if (sub_4C3220(dr))
+                return;
+        }
+
+        if (cls & 0x4u) {
+            /* Skip observers/spectators */
+            int net_code = nox_read_s32(base + 128);
+            char *pinfo = sub_417040(net_code);
+            if (!pinfo || (pinfo[3680] & 1))
+                return;
+        }
+
+        /* Skip same-team allies */
+        if (ctx->local_dr && sub_419150(ctx->local_dr + 24, dr + 24))
+            return;
+
+        /* Respect fog-of-war / line-of-sight visibility */
+        if (!sub_4984B0(dr))
+            return;
+
+        ctx->best_enemy_d2 = d2;
+        ctx->best_enemy_dx = dx;
+        ctx->best_enemy_dy = dy;
+        ctx->found_enemy   = true;
+    } else {
+        /* Pickable ground item (any allowed pickup) — only matters
+         * if no enemy is inside the friction bubble. */
+        if (ctx->found_enemy || d2 >= ctx->best_item_d2)
+            return;
+        if (!sub_4984B0(dr))
+            return;
+        /* Only pickups the engine would let us grab (same test that picks the
+         * pickup vs. disallowed cursor in sub_4772xx): skip items blocked by
+         * server rules (Advanced Rules weapon/armor/etc. restrictions). */
+        if (!sub_40A5C0(6144) && !sub_57B450((int *)(uintptr_t)dr))
+            return;
+
+        ctx->best_item_d2 = d2;
+        ctx->best_item_dx = dx;
+        ctx->best_item_dy = dy;
+        ctx->found_item   = true;
+    }
+}
+
+static float compute_aim_friction_scale(float cnx, float cny)
+{
+    float fmin = g_in.cstick_cfg.friction_min;
+    float frad = g_in.cstick_cfg.friction_radius;
+    float item_rad = frad * 0.68f;
+    nox_3ds_i2_t wpos;
+    nox_3ds_i4_t box;
+    aim_friction_ctx_t ctx;
+    int local_dr, qpad;
+    float eff_rad, dist, best_dx, best_dy, inner_r, t, scale;
+
+    if (fmin >= 0.99f || frad <= 1.0f)
+        return 1.0f;
+
+    wpos.x = (int)lrintf(g_free_aim_x);
+    wpos.y = (int)lrintf(g_free_aim_y);
+    sub_473970(&wpos, &wpos);
+
+    local_dr = (int)nox_read_u32(&byte_5D4594[2614252]);
+
+    ctx.reticle_wx        = wpos.x;
+    ctx.reticle_wy        = wpos.y;
+    ctx.local_dr          = local_dr;
+    ctx.local_infravision = (local_dr && sub_4356C0(local_dr, 21)) ? 1 : 0;
+    ctx.best_enemy_d2     = frad * frad;
+    ctx.best_enemy_dx     = 0.0f;
+    ctx.best_enemy_dy     = 0.0f;
+    ctx.found_enemy       = false;
+    ctx.best_item_d2      = item_rad * item_rad;
+    ctx.best_item_dx      = 0.0f;
+    ctx.best_item_dy      = 0.0f;
+    ctx.found_item        = false;
+
+    qpad = (int)ceilf(frad) + 16;
+    box.x0 = wpos.x - qpad;
+    box.y0 = wpos.y - qpad;
+    box.x1 = wpos.x + qpad;
+    box.y1 = wpos.y + qpad;
+    sub_49AB00(&box, aim_friction_cb, (int)(uintptr_t)&ctx);
+
+    if (ctx.found_enemy) {
+        eff_rad = frad;
+        dist    = sqrtf(ctx.best_enemy_d2);
+        best_dx = ctx.best_enemy_dx;
+        best_dy = ctx.best_enemy_dy;
+    } else if (ctx.found_item) {
+        eff_rad = item_rad;
+        dist    = sqrtf(ctx.best_item_d2);
+        best_dx = ctx.best_item_dx;
+        best_dy = ctx.best_item_dy;
+    } else {
+        return 1.0f;
+    }
+
+    inner_r = eff_rad * 0.45f;
+    if (dist <= inner_r) {
+        t = 0.0f;
+    } else {
+        t = (dist - inner_r) / (eff_rad - inner_r);
+        if (t > 1.0f) t = 1.0f;
+    }
+
+    scale = fmin + t * (1.0f - fmin);
+
+    /* Ease friction when deliberately pulling away to lead a moving target or disengage */
+    if (dist > 2.0f) {
+        float dot = (cnx * best_dx + cny * best_dy) / dist;
+        if (dot < -0.25f && scale < 0.75f) {
+            scale = 0.75f;
+        }
+    }
+    return scale;
+}
 
 static float read_env_float(const char *name, float defv, float lo, float hi)
 {
@@ -197,28 +438,59 @@ static bool is_creature_cage_hit(int x, int y)
 void nox_3ds_input_init(void)
 {
     memset(&g_in, 0, sizeof(g_in));
-    g_in.cstick_cfg.deadzone     = read_env_float("NOX_3DS_CSTICK_DEADZONE", 0.14f, 0.02f, 0.85f);
-    g_in.cstick_cfg.curve_exp    = read_env_float("NOX_3DS_CSTICK_CURVE",    1.75f, 1.0f,  4.0f);
-    g_in.cstick_cfg.sensitivity  = read_env_float("NOX_3DS_CSTICK_SENS",     1.0f,  0.2f,  4.0f);
-    g_in.cstick_cfg.close_radius = read_env_float("NOX_3DS_AIM_RADIUS", NOX_3DS_AIM_CLOSE_RADIUS, 10.0f, 36.0f);
-    g_in.cstick_cfg.free_speed   = read_env_float("NOX_3DS_FREE_AIM_SPEED", NOX_3DS_FREE_AIM_SPEED, 2.0f, 20.0f);
+    g_in.cstick_cfg.deadzone        = read_env_float("NOX_3DS_CSTICK_DEADZONE", 0.14f, 0.02f, 0.85f);
+    g_in.cstick_cfg.curve_exp       = read_env_float("NOX_3DS_CSTICK_CURVE",    1.45f, 1.0f,  4.0f);
+    g_in.cstick_cfg.sensitivity     = read_env_float("NOX_3DS_CSTICK_SENS",     1.0f,  0.2f,  4.0f);
+    g_in.cstick_cfg.close_radius    = read_env_float("NOX_3DS_AIM_RADIUS",      NOX_3DS_AIM_CLOSE_RADIUS, 10.0f, 36.0f);
+    g_in.cstick_cfg.free_speed      = read_env_float("NOX_3DS_FREE_AIM_SPEED",  NOX_3DS_FREE_AIM_SPEED, 2.0f, 28.0f);
+    g_in.cstick_cfg.friction_min    = read_env_float("NOX_3DS_AIM_FRICTION",    NOX_3DS_AIM_FRICTION_MIN, 0.15f, 1.0f);
+    g_in.cstick_cfg.friction_radius = read_env_float("NOX_3DS_AIM_FRICTION_RADIUS", NOX_3DS_AIM_FRICTION_RADIUS, 0.0f, 64.0f);
 
     g_in.world_aim_x    = NOX_3DS_LOGICAL_W / 2;
     g_in.world_aim_y    = (NOX_3DS_LOGICAL_H / 2) + (int)lrintf(g_in.cstick_cfg.close_radius);
     g_in.bottom_touch_x = NOX_3DS_LOGICAL_W / 2;
     g_in.bottom_touch_y = NOX_3DS_LOGICAL_H / 2;
 
-    g_prev_touch       = false;
-    g_prev_l_held      = false;
-    g_lmb_owner        = LMB_OWNER_NONE;
-    g_aim_dir_x        = 0.0f;
-    g_aim_dir_y        = 1.0f;
-    g_free_aim_x       = (float)g_in.world_aim_x;
-    g_free_aim_y       = (float)g_in.world_aim_y;
-    g_world_aim_orient = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
+    g_prev_touch        = false;
+    g_prev_l_held       = false;
+    g_lmb_owner         = LMB_OWNER_NONE;
+    g_aim_dir_x         = 0.0f;
+    g_aim_dir_y         = 1.0f;
+    g_free_aim_x        = (float)g_in.world_aim_x;
+    g_free_aim_y        = (float)g_in.world_aim_y;
+    g_world_aim_orient  = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
+    g_aim_lock_active       = false;
+    g_aim_lock_world_pinned = false;
+    g_aim_lock_until_ms     = 0;
+    g_aim_lock_orient       = g_world_aim_orient;
+    g_aim_lock_x            = g_in.world_aim_x;
+    g_aim_lock_y            = g_in.world_aim_y;
+    g_aim_lock_wx           = 0;
+    g_aim_lock_wy           = 0;
+    g_r_defer_active        = false;
+    g_r_defer_quicktap      = false;
+    g_r_defer_release_next  = false;
+    g_r_defer_fire_ms       = 0;
+    g_prev_cam_valid        = false;
+    g_prev_cam_ox           = 0;
+    g_prev_cam_oy           = 0;
+    g_prev_hero_valid       = false;
+    g_prev_hero_wx          = 0;
+    g_prev_hero_wy          = 0;
+    g_spell_pin_active      = false;
+    g_spell_pin_saw_chant   = false;
+    g_spell_pin_start_ms    = 0;
+    g_spell_pin_tail_ms     = 0;
+    g_spell_pin_wx          = 0;
+    g_spell_pin_wy          = 0;
+    g_net_cursor_override   = false;
+    g_net_cursor_wx         = 0;
+    g_net_cursor_wy         = 0;
 
-    fprintf(stderr, "[input3ds] Hybrid input ready (closeR=%.0fpx, L-freeSpeed=%.1f, dz=%.2f)\n",
-            g_in.cstick_cfg.close_radius, g_in.cstick_cfg.free_speed, g_in.cstick_cfg.deadzone);
+    fprintf(stderr, "[input3ds] Hybrid input ready (closeR=%.0fpx, L-freeSpeed=%.1f, friction=%.2f@%.0fpx, dz=%.2f)\n",
+            g_in.cstick_cfg.close_radius, g_in.cstick_cfg.free_speed,
+            g_in.cstick_cfg.friction_min, g_in.cstick_cfg.friction_radius,
+            g_in.cstick_cfg.deadzone);
 }
 
 void nox_3ds_input_set_cstick_params(float deadzone, float curve_exp, float sensitivity)
@@ -275,6 +547,41 @@ bool nox_3ds_input_is_ranged_aim_held(void)
 bool nox_3ds_input_is_cstick_or_r_active(void)
 {
     return g_cstick_or_r_active;
+}
+
+bool nox_3ds_input_get_aim_lock(int *out_orient, int *out_x, int *out_y)
+{
+    if (!g_aim_lock_active)
+        return false;
+    if (out_orient) *out_orient = g_aim_lock_orient;
+    if (out_x)      *out_x      = g_aim_lock_x;
+    if (out_y)      *out_y      = g_aim_lock_y;
+    return true;
+}
+
+bool nox_3ds_input_get_spell_pin(int *out_wx, int *out_wy)
+{
+    if (!g_spell_pin_active)
+        return false;
+    if (out_wx) *out_wx = g_spell_pin_wx;
+    if (out_wy) *out_wy = g_spell_pin_wy;
+    return true;
+}
+
+void nox_3ds_input_set_net_cursor_override(bool active, int wx, int wy)
+{
+    g_net_cursor_override = active;
+    g_net_cursor_wx       = wx;
+    g_net_cursor_wy       = wy;
+}
+
+bool nox_3ds_input_get_net_cursor_override(int *out_wx, int *out_wy)
+{
+    if (!g_net_cursor_override)
+        return false;
+    if (out_wx) *out_wx = g_net_cursor_wx;
+    if (out_wy) *out_wy = g_net_cursor_wy;
+    return true;
 }
 
 bool nox_3ds_input_is_touch_move_active(void)
@@ -520,6 +827,36 @@ void nox_3ds_input_process_hybrid(void)
         int vp_l, vp_t, vp_r, vp_b, cx, cy;
         get_top_viewport_bounds(&vp_l, &vp_t, &vp_r, &vp_b, &cx, &cy);
 
+        int cam_ox = nox_read_s32(&byte_5D4594[811084]) - nox_read_s32(&byte_5D4594[811068]);
+        int cam_oy = nox_read_s32(&byte_5D4594[811088]) - nox_read_s32(&byte_5D4594[811072]);
+        int cam_dx = g_prev_cam_valid ? (cam_ox - g_prev_cam_ox) : 0;
+        int cam_dy = g_prev_cam_valid ? (cam_oy - g_prev_cam_oy) : 0;
+        g_prev_cam_ox    = cam_ox;
+        g_prev_cam_oy    = cam_oy;
+        g_prev_cam_valid = true;
+
+        /* Live local hero world & screen position (accounts for camera vertical
+         * offset byte_5D4594[811116] and smooth-follow lag while running). */
+        uint32_t local_dr = nox_read_u32(&byte_5D4594[2614252]);
+        int hero_wx = cam_ox + cx;
+        int hero_wy = cam_oy + cy;
+        if (local_dr) {
+            hero_wx = nox_read_s32((const uint8_t *)(uintptr_t)local_dr + 12);
+            hero_wy = nox_read_s32((const uint8_t *)(uintptr_t)local_dr + 16);
+        }
+        int hero_vx = g_prev_hero_valid ? (hero_wx - g_prev_hero_wx) : 0;
+        int hero_vy = g_prev_hero_valid ? (hero_wy - g_prev_hero_wy) : 0;
+        if (hero_vx < -16 || hero_vx > 16 || hero_vy < -16 || hero_vy > 16) {
+            hero_vx = 0;
+            hero_vy = 0;
+        }
+        g_prev_hero_wx    = hero_wx;
+        g_prev_hero_wy    = hero_wy;
+        g_prev_hero_valid = (local_dr != 0);
+
+        float hero_sx = (float)(hero_wx - cam_ox);
+        float hero_sy = (float)(hero_wy - cam_oy);
+
         bool l_down = (l_held && !g_prev_l_held);
         bool l_up   = (!l_held && g_prev_l_held);
         g_prev_l_held = l_held;
@@ -537,8 +874,8 @@ void nox_3ds_input_process_hybrid(void)
                 g_free_aim_x = (float)g_in.world_aim_x;
                 g_free_aim_y = (float)g_in.world_aim_y;
                 
-                float dx = g_free_aim_x - (float)cx;
-                float dy = g_free_aim_y - (float)cy;
+                float dx = g_free_aim_x - hero_sx;
+                float dy = g_free_aim_y - hero_sy;
                 float dlen = sqrtf(dx * dx + dy * dy);
                 if (dlen > 2.0f) {
                     g_aim_dir_x = dx / dlen;
@@ -550,14 +887,21 @@ void nox_3ds_input_process_hybrid(void)
                 if (l_down) {
                     g_free_aim_x = (float)g_in.world_aim_x;
                     g_free_aim_y = (float)g_in.world_aim_y;
+                } else if (cam_dx > -120 && cam_dx < 120 && cam_dy > -120 && cam_dy < 120) {
+                    /* World-anchor the L-reticle so dodging/strafing keeps it glued
+                     * to its ground tile (like leaving a mouse cursor on a spot on PC). */
+                    g_free_aim_x -= (float)cam_dx;
+                    g_free_aim_y -= (float)cam_dy;
                 }
 
                 if (cstick_active) {
-                    g_free_aim_x += cnx * cmag * g_in.cstick_cfg.free_speed;
-                    g_free_aim_y += cny * cmag * g_in.cstick_cfg.free_speed;
+                    float fscale = compute_aim_friction_scale(cnx, cny);
+                    float step   = cmag * g_in.cstick_cfg.free_speed * fscale;
+                    g_free_aim_x += cnx * step;
+                    g_free_aim_y += cny * step;
                 }
 
-                /* Clamp strictly to the 400x240 Top Screen viewport bounds */
+                /* Clamp strictly to the 640x384 Top Screen viewport bounds */
                 if (g_free_aim_x < (float)vp_l) g_free_aim_x = (float)vp_l;
                 if (g_free_aim_x > (float)vp_r) g_free_aim_x = (float)vp_r;
                 if (g_free_aim_y < (float)vp_t) g_free_aim_y = (float)vp_t;
@@ -566,8 +910,8 @@ void nox_3ds_input_process_hybrid(void)
                 g_in.world_aim_x = (int)lrintf(g_free_aim_x);
                 g_in.world_aim_y = (int)lrintf(g_free_aim_y);
 
-                float dx = g_free_aim_x - (float)cx;
-                float dy = g_free_aim_y - (float)cy;
+                float dx = g_free_aim_x - hero_sx;
+                float dy = g_free_aim_y - hero_sy;
                 float dlen = sqrtf(dx * dx + dy * dy);
                 if (dlen > 2.0f) {
                     g_aim_dir_x = dx / dlen;
@@ -578,8 +922,8 @@ void nox_3ds_input_process_hybrid(void)
         } else {
             /* Releasing L: snap back to tight fixed radius along last aim angle */
             if (l_up) {
-                float dx = g_free_aim_x - (float)cx;
-                float dy = g_free_aim_y - (float)cy;
+                float dx = g_free_aim_x - hero_sx;
+                float dy = g_free_aim_y - hero_sy;
                 float dlen = sqrtf(dx * dx + dy * dy);
                 if (dlen > 2.0f) {
                     g_aim_dir_x = dx / dlen;
@@ -607,6 +951,21 @@ void nox_3ds_input_process_hybrid(void)
             }
 
             float r = g_in.cstick_cfg.close_radius;
+            if (cstick_active) {
+                /* When moving with Circle Pad + aiming with C-Stick, project the
+                 * directional arrow cursor along the C-Stick angle using the
+                 * Circle Pad's magnitude (42..130 px). When stationary, keep the
+                 * close-aim probe at close_radius (24 px) so adjacent interactables
+                 * hover and the hero's facing itself shows aim direction. */
+                float lx = (float)g_in.cpad_x / 156.0f;
+                float ly = -(float)g_in.cpad_y / 156.0f;
+                float lmag = sqrtf(lx * lx + ly * ly);
+                if (lmag > 1.0f) lmag = 1.0f;
+                if (lmag > 0.18f) {
+                    float u = (lmag - 0.18f) / (1.0f - 0.18f);
+                    r = 42.0f + u * 88.0f;
+                }
+            }
             int ax = cx + (int)lrintf(g_aim_dir_x * r);
             int ay = cy + (int)lrintf(g_aim_dir_y * r);
             if (ax < vp_l) ax = vp_l;
@@ -620,10 +979,184 @@ void nox_3ds_input_process_hybrid(void)
             g_free_aim_y = (float)ay;
         }
 
+        /* Auto-flick aim-override lock: when explicit aim (L or C-Stick) is active
+         * and the player presses/holds R (attack) or a Spell/Ability button
+         * (A/B/X/Y/D-Down), temporarily lock orientation + exact 0xAC coordinates
+         * to the reticle so attacks/spells fire toward the reticle rather than
+         * the Circle Pad movement direction. */
+        {
+            const uint32_t spell_mask  = NOX_3DS_KEY_A | NOX_3DS_KEY_B |
+                                         NOX_3DS_KEY_X | NOX_3DS_KEY_Y | NOX_3DS_KEY_DDOWN;
+            const uint32_t combat_mask = NOX_3DS_KEY_R | spell_mask;
+            bool r_down      = (g_in.keys_down & NOX_3DS_KEY_R) != 0;
+            bool r_is_held   = (g_in.keys_held & NOX_3DS_KEY_R) != 0;
+            bool spell_down  = (g_in.keys_down & spell_mask) != 0;
+            bool combat_held = (g_in.keys_held & combat_mask) != 0;
+            bool was_locked  = g_aim_lock_active;
+            bool moving_now  = nox_3ds_input_is_cpad_move_active() ||
+                               nox_3ds_input_is_touch_move_active();
+            uint32_t now_ms  = SDL_GetTicks();
+
+            if (g_cstick_or_r_active) {
+                if (r_down || spell_down) {
+                    /* When flicking out of movement with R, defer the synthetic
+                     * LMB-down by ~1.6 server ticks (55ms) so Nox's server syncs
+                     * dir1 = dir2 = aim_lock_orient BEFORE sub_53F8E0 fires
+                     * instant weapons (Fireball Staff / Wands / Staffs). */
+                    bool need_r_defer = (r_down && !was_locked && moving_now);
+                    uint32_t dur_ms   = r_down ? (need_r_defer ? 275u : 220u) : 180u;
+                    uint32_t target   = now_ms + dur_ms;
+                    if (!g_aim_lock_active || (int32_t)(target - g_aim_lock_until_ms) > 0)
+                        g_aim_lock_until_ms = target;
+                    g_aim_lock_world_pinned = l_held;
+                    g_aim_lock_wx     = cam_ox + g_in.world_aim_x;
+                    g_aim_lock_wy     = cam_oy + g_in.world_aim_y;
+                    g_aim_lock_orient = g_world_aim_orient;
+                    g_aim_lock_x      = g_in.world_aim_x;
+                    g_aim_lock_y      = g_in.world_aim_y;
+                    g_aim_lock_active = true;
+                    if (need_r_defer) {
+                        g_r_defer_active       = true;
+                        g_r_defer_quicktap     = false;
+                        g_r_defer_release_next = false;
+                        g_r_defer_fire_ms      = now_ms + 55u;
+                    } else if (r_down) {
+                        g_r_defer_release_next = false;
+                    }
+                } else if (combat_held) {
+                    if (r_is_held) {
+                        uint32_t floor_ms = now_ms + 100u;
+                        if (!g_aim_lock_active || (int32_t)(floor_ms - g_aim_lock_until_ms) > 0)
+                            g_aim_lock_until_ms = floor_ms;
+                    }
+                    g_aim_lock_world_pinned = l_held;
+                    g_aim_lock_wx     = cam_ox + g_in.world_aim_x;
+                    g_aim_lock_wy     = cam_oy + g_in.world_aim_y;
+                    g_aim_lock_orient = g_world_aim_orient;
+                    g_aim_lock_x      = g_in.world_aim_x;
+                    g_aim_lock_y      = g_in.world_aim_y;
+                    g_aim_lock_active = true;
+                } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
+                    /* Track live reticle adjustments while finishing the post-tap window */
+                    if (l_held) {
+                        g_aim_lock_world_pinned = true;
+                        g_aim_lock_wx = cam_ox + g_in.world_aim_x;
+                        g_aim_lock_wy = cam_oy + g_in.world_aim_y;
+                    }
+                    g_aim_lock_orient = g_world_aim_orient;
+                    g_aim_lock_x      = g_in.world_aim_x;
+                    g_aim_lock_y      = g_in.world_aim_y;
+                } else {
+                    g_aim_lock_active       = false;
+                    g_aim_lock_world_pinned = false;
+                }
+            } else if (g_aim_lock_active && (int32_t)(g_aim_lock_until_ms - now_ms) > 0) {
+                /* Player released L or C-Stick immediately after tapping attack/spell:
+                 * preserve the latched world target / aim until the swing/shot finishes. */
+            } else {
+                g_aim_lock_active       = false;
+                g_aim_lock_world_pinned = false;
+            }
+
+            /* Dynamically re-aim world-pinned L-lock from the hero's live position
+             * (plus 1 tick of braking slide momentum) to the exact world reticle tile
+             * so shots stay dead-on the reticle even when flicking out of a full sprint. */
+            if (g_aim_lock_active && g_aim_lock_world_pinned) {
+                int pred_hx = hero_wx + hero_vx;
+                int pred_hy = hero_wy + hero_vy;
+                float ldx = (float)(g_aim_lock_wx - pred_hx);
+                float ldy = (float)(g_aim_lock_wy - pred_hy);
+                if (ldx * ldx + ldy * ldy > 4.0f) {
+                    g_aim_lock_orient = orientation_from_vec(ldx, ldy);
+                }
+                int sx = g_aim_lock_wx - cam_ox;
+                int sy = g_aim_lock_wy - cam_oy;
+                if (sx < vp_l) sx = vp_l;
+                if (sx > vp_r) sx = vp_r;
+                if (sy < vp_t) sy = vp_t;
+                if (sy > vp_b) sy = vp_b;
+                g_aim_lock_x = sx;
+                g_aim_lock_y = sy;
+            }
+
+            /* World-pinned spell cast target ("Cast Anchor"):
+             * The server snapshots 0xAC only when a spell's phoneme chant
+             * finishes. Track Nox's real client chant state byte_5D4594[1303504]
+             * (which stays non-zero across ALL phonemes even when you start
+             * running on the Circle Pad and anim flips from 21 to 6!) so early
+             * dodging never drags Meteor / Fist / Ring of Fire / Wall with you. */
+            bool hero_dead = (local_dr == 0 ||
+                              (nox_read_u32((const uint8_t *)(uintptr_t)local_dr + 120) & 0x8000u) != 0);
+            if (r_down || hero_dead) {
+                g_spell_pin_active    = false;
+                g_spell_pin_saw_chant = false;
+            }
+            if (!hero_dead && spell_down) {
+                if (g_cstick_or_r_active) {
+                    g_spell_pin_wx        = cam_ox + g_in.world_aim_x;
+                    g_spell_pin_wy        = cam_oy + g_in.world_aim_y;
+                    g_spell_pin_active    = true;
+                    g_spell_pin_saw_chant = false;
+                    g_spell_pin_start_ms  = now_ms;
+                    g_spell_pin_tail_ms   = 0;
+                } else if (!moving_now) {
+                    /* Pin right on player's standing spot (+4px along facing to avoid
+                     * degenerate 0-length vector on directional spells). */
+                    g_spell_pin_wx        = hero_wx + (int)lrintf(g_aim_dir_x * 4.0f);
+                    g_spell_pin_wy        = hero_wy + (int)lrintf(g_aim_dir_y * 4.0f);
+                    g_spell_pin_active    = true;
+                    g_spell_pin_saw_chant = false;
+                    g_spell_pin_start_ms  = now_ms;
+                    g_spell_pin_tail_ms   = 0;
+                } else {
+                    /* Already moving without L/C-Stick: pin current forward aim point
+                     * so reversing the Circle Pad mid-chant to dodge doesn't pull the
+                     * spell backward into your escape path. */
+                    g_spell_pin_wx        = hero_wx + (int)lrintf(g_aim_dir_x * 140.0f);
+                    g_spell_pin_wy        = hero_wy + (int)lrintf(g_aim_dir_y * 140.0f);
+                    g_spell_pin_active    = true;
+                    g_spell_pin_saw_chant = false;
+                    g_spell_pin_start_ms  = now_ms;
+                    g_spell_pin_tail_ms   = 0;
+                }
+            } else if (g_spell_pin_active) {
+                bool is_chanting = (byte_5D4594[1303504] != 0);
+                uint32_t elapsed = now_ms - g_spell_pin_start_ms;
+
+                if (is_chanting) {
+                    g_spell_pin_saw_chant = true;
+                    g_spell_pin_tail_ms   = now_ms + 90u;
+                }
+
+                if ((g_spell_pin_saw_chant && !is_chanting &&
+                     (int32_t)(now_ms - g_spell_pin_tail_ms) >= 0) ||
+                    (!g_spell_pin_saw_chant && elapsed >= 280u) ||
+                    elapsed >= 1400u) {
+                    g_spell_pin_active    = false;
+                    g_spell_pin_saw_chant = false;
+                } else if (cstick_active || (l_held && g_in.touch_active)) {
+                    /* Deliberate mid-chant C-Stick or L+Touch aim updates the pin live */
+                    g_spell_pin_wx = cam_ox + g_in.world_aim_x;
+                    g_spell_pin_wy = cam_oy + g_in.world_aim_y;
+                }
+            }
+        }
+
         nox_ctrl_set_radial_aim(1, g_world_aim_orient, g_in.world_aim_x, g_in.world_aim_y);
     } else {
         g_prev_l_held = false;
+        g_prev_cam_valid = false;
+        g_prev_hero_valid = false;
         g_cstick_or_r_active = false;
+        g_aim_lock_active = false;
+        g_aim_lock_world_pinned = false;
+        g_aim_lock_until_ms = 0;
+        g_r_defer_active = false;
+        g_r_defer_quicktap = false;
+        g_r_defer_release_next = false;
+        g_spell_pin_active = false;
+        g_spell_pin_saw_chant = false;
+        g_net_cursor_override = false;
         g_touch_mode = TOUCH_MODE_NONE;
         g_in.ranged_aim_held = false;
         nox_ctrl_set_radial_aim(0, 0, 0, 0);
@@ -639,7 +1172,8 @@ void nox_3ds_input_process_hybrid(void)
      * ===================================================================== */
      
     bool r_held = (g_in.keys_held & NOX_3DS_KEY_R) != 0;
-    bool top_screen_priority = world_mode && (l_held || r_held);
+    bool top_screen_priority = world_mode && (l_held || r_held || g_aim_lock_active ||
+                                              g_r_defer_active || g_r_defer_release_next);
 
     if (top_screen_priority) {
         /* TOP SCREEN OWNS THE MOUSE POINTER */
@@ -654,9 +1188,33 @@ void nox_3ds_input_process_hybrid(void)
         /* We explicitly DO NOT clear g_touch_mode here. If you are running
            via the touch screen, we want that to continue seamlessly in the background. */
 
-        nox_ctrl_inject_mouse_abs(g_in.world_aim_x, g_in.world_aim_y);
+        nox_ctrl_inject_mouse_abs(
+            g_aim_lock_active ? g_aim_lock_x : g_in.world_aim_x,
+            g_aim_lock_active ? g_aim_lock_y : g_in.world_aim_y);
 
-        if (r_held && g_lmb_owner != LMB_OWNER_WORLD_R) {
+        if (g_r_defer_active) {
+            uint32_t now_ms = SDL_GetTicks();
+            if (!r_held) {
+                g_r_defer_quicktap = true;
+            }
+            if ((int32_t)(now_ms - g_r_defer_fire_ms) >= 0) {
+                g_r_defer_active = false;
+                if (g_lmb_owner != LMB_OWNER_WORLD_R) {
+                    nox_ctrl_inject_mouse_button(0, 1);
+                    g_lmb_owner = LMB_OWNER_WORLD_R;
+                }
+                if (g_r_defer_quicktap && !r_held) {
+                    g_r_defer_release_next = true;
+                }
+                g_r_defer_quicktap = false;
+            }
+        } else if (g_r_defer_release_next) {
+            g_r_defer_release_next = false;
+            if (!r_held && g_lmb_owner == LMB_OWNER_WORLD_R) {
+                nox_ctrl_inject_mouse_button(0, 0);
+                g_lmb_owner = LMB_OWNER_NONE;
+            }
+        } else if (r_held && g_lmb_owner != LMB_OWNER_WORLD_R) {
             nox_ctrl_inject_mouse_button(0, 1);
             g_lmb_owner = LMB_OWNER_WORLD_R;
         } else if (!r_held && g_lmb_owner == LMB_OWNER_WORLD_R) {
@@ -723,7 +1281,9 @@ void nox_3ds_input_process_hybrid(void)
         g_touch_mode = TOUCH_MODE_NONE;
         nox_ctrl_set_touch_move(0, 0, 0);
 
-        nox_ctrl_inject_mouse_abs(g_in.world_aim_x, g_in.world_aim_y);
+        nox_ctrl_inject_mouse_abs(
+            g_aim_lock_active ? g_aim_lock_x : g_in.world_aim_x,
+            g_aim_lock_active ? g_aim_lock_y : g_in.world_aim_y);
         
         if (g_lmb_owner == LMB_OWNER_WORLD_R) {
             nox_ctrl_inject_mouse_button(0, 0);
@@ -743,6 +1303,17 @@ void nox_3ds_input_reset_after_applet(void)
     release_lmb_if_owned(LMB_OWNER_TOUCH);
     release_lmb_if_owned(LMB_OWNER_WORLD_R);
     g_touch_mode = TOUCH_MODE_NONE;
+    g_prev_cam_valid = false;
+    g_prev_hero_valid = false;
+    g_aim_lock_active = false;
+    g_aim_lock_world_pinned = false;
+    g_aim_lock_until_ms = 0;
+    g_r_defer_active = false;
+    g_r_defer_quicktap = false;
+    g_r_defer_release_next = false;
+    g_spell_pin_active = false;
+    g_spell_pin_saw_chant = false;
+    g_net_cursor_override = false;
     g_pending_chat = false;
     g_pending_direct_ip = false;
     nox_ctrl_set_touch_move(0, 0, 0);
