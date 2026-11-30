@@ -21064,6 +21064,40 @@ char *__cdecl sub_417040(int a1)
   int v1; // ecx
   unsigned __int8 *v2; // eax
 
+#ifdef __3DS__
+  static uint8_t s_pnc_slot[64][2];
+  if ( a1 )
+  {
+    uint32_t idx = ((uint32_t)a1 ^ ((uint32_t)a1 >> 6)) & 63u;
+    uint32_t s0 = s_pnc_slot[idx][0];
+    if ( s0 < 32u && *(_DWORD *)&byte_5D4594[4828u * s0 + 373872] && *(_DWORD *)&byte_5D4594[4828u * s0 + 373840] == a1 )
+    {
+      byte_5D4594[4828u * s0 + 373844] = (uint8_t)s0;
+      return (char *)&byte_5D4594[4828u * s0 + 371780];
+    }
+    uint32_t s1 = s_pnc_slot[idx][1];
+    if ( s1 < 32u && *(_DWORD *)&byte_5D4594[4828u * s1 + 373872] && *(_DWORD *)&byte_5D4594[4828u * s1 + 373840] == a1 )
+    {
+      s_pnc_slot[idx][1] = (uint8_t)s0;
+      s_pnc_slot[idx][0] = (uint8_t)s1;
+      byte_5D4594[4828u * s1 + 373844] = (uint8_t)s1;
+      return (char *)&byte_5D4594[4828u * s1 + 371780];
+    }
+    v1 = 0;
+    v2 = &byte_5D4594[373840];
+    while ( !*((_DWORD *)v2 + 8) || *(_DWORD *)v2 != a1 )
+    {
+      v2 += 4828;
+      ++v1;
+      if ( (int)v2 >= (int)&byte_5D4594[528336] )
+        return 0;
+    }
+    s_pnc_slot[idx][1] = (uint8_t)s0;
+    s_pnc_slot[idx][0] = (uint8_t)v1;
+    byte_5D4594[4828 * v1 + 373844] = v1;
+    return (char *)&byte_5D4594[4828 * v1 + 371780];
+  }
+#endif
   v1 = 0;
   v2 = &byte_5D4594[373840];
   while ( !*((_DWORD *)v2 + 8) || *(_DWORD *)v2 != a1 )
@@ -41803,6 +41837,9 @@ LABEL_19:
 
       if ( alloc_sz <= g_vbag_arena_size && *(_DWORD *)&byte_5D4594[787200] )
       {
+        uint32_t arena_base = (uint32_t)*(_DWORD *)&byte_5D4594[787200];
+        uint32_t cur_frame = (uint32_t)*(_DWORD *)&byte_5D4594[2598000];
+        uint32_t promotions = 0;
         if ( g_vbag_write_off + alloc_sz > g_vbag_arena_size )
         {
           while ( g_vbag_fifo_count > 0 && g_vbag_fifo[g_vbag_fifo_head].start >= g_vbag_write_off )
@@ -41819,6 +41856,51 @@ LABEL_19:
           vbag_fifo_entry_t *head = &g_vbag_fifo[g_vbag_fifo_head];
           if ( (head->start < end_off && head->end > g_vbag_write_off) || g_vbag_fifo_count >= VBAG_FIFO_CAP )
           {
+            if ( promotions < 2u
+              && alloc_sz <= (g_vbag_arena_size >> 2)
+              && g_vbag_fifo_count < VBAG_FIFO_CAP - 1u
+              && head->start >= g_vbag_write_off
+              && head->end > head->start )
+            {
+              uint32_t hsz = head->end - head->start;
+              _DWORD *hseg = (_DWORD *)(*(_DWORD *)&byte_5D4594[787148] + 36u * (uint32_t)head->seg_idx);
+              if ( hsz <= 32768u
+                && hseg[0] == (int)(arena_base + head->start)
+                && hseg[6] != -1
+                && (uint32_t)hseg[3] <= hsz
+                && (uint32_t)(cur_frame - (uint32_t)hseg[1]) <= 1u )
+              {
+                uint16_t hseg_idx = head->seg_idx;
+                if ( g_vbag_write_off != head->start )
+                {
+                  memmove((void *)(uintptr_t)(arena_base + g_vbag_write_off),
+                          (const void *)(uintptr_t)hseg[0],
+                          (size_t)(uint32_t)hseg[3]);
+                  hseg[0] = (int)(arena_base + g_vbag_write_off);
+                }
+                g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
+                --g_vbag_fifo_count;
+                uint32_t ptail = (g_vbag_fifo_head + g_vbag_fifo_count) & (VBAG_FIFO_CAP - 1u);
+                g_vbag_fifo[ptail].start = g_vbag_write_off;
+                g_vbag_fifo[ptail].end = g_vbag_write_off + hsz;
+                g_vbag_fifo[ptail].seg_idx = hseg_idx;
+                ++g_vbag_fifo_count;
+                g_vbag_write_off += hsz;
+                ++promotions;
+                if ( g_vbag_write_off + alloc_sz > g_vbag_arena_size )
+                {
+                  while ( g_vbag_fifo_count > 0 && g_vbag_fifo[g_vbag_fifo_head].start >= g_vbag_write_off )
+                  {
+                    vbag_evict_seg(g_vbag_fifo[g_vbag_fifo_head].seg_idx);
+                    g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
+                    --g_vbag_fifo_count;
+                  }
+                  g_vbag_write_off = 0;
+                }
+                end_off = g_vbag_write_off + alloc_sz;
+                continue;
+              }
+            }
             vbag_evict_seg(head->seg_idx);
             g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
             --g_vbag_fifo_count;

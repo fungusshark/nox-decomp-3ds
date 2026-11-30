@@ -9,6 +9,7 @@ extern float draw_gamma;
 extern float input_sensitivity;
 #ifdef __3DS__
 extern void nox_3ds_stop_lan_unicast_sweep(void);
+extern void nox_3ds_drw_net_insert(_DWORD *drw);
 #endif
 
 //----- (004A19D0) --------------------------------------------------------
@@ -7788,6 +7789,9 @@ int __cdecl sub_4ABDA0(int a1, __int16 a2, __int16 a3, _DWORD *a4)
     *(_DWORD *)(v6 + 280) = v8;
     *(_DWORD *)(v6 + 280) = v18 | v8;
     *(_DWORD *)(v6 + 128) = v15;
+#ifdef __3DS__
+    nox_3ds_drw_net_insert((_DWORD *)v6);
+#endif
     *(_BYTE *)(v6 + 28) = v10;
     if ( !sub_40A5C0(1) && *(_BYTE *)(v6 + 28) && (!(*(_DWORD *)(v6 + 112) & 0x10000000) || !sub_40A5C0(128)) )
       sub_4191D0(*(_BYTE *)(v6 + 28), v6 + 24, 0, *(_DWORD *)(v6 + 128), 0);
@@ -7857,6 +7861,9 @@ int __cdecl sub_4AC020(int a1, __int16 a2, _DWORD *a3)
   if ( result )
   {
     *(_DWORD *)(result + 128) = v25;
+#ifdef __3DS__
+    nox_3ds_drw_net_insert((_DWORD *)result);
+#endif
     sub_426AC0(&a2, 1u);
     v10 = (_BYTE)a2 == 0;
     ++*v3;
@@ -19881,11 +19888,24 @@ _DWORD *__cdecl sub_4BD340(int a1, int a2, int a3, int a4)
   return 0;
 }
 
+#ifdef __3DS__
+static _DWORD *s_abag_lut[1024];
+
+static inline uint32_t nox_abag_lut_idx(int id)
+{
+  uint32_t u = (uint32_t)id;
+  return (u ^ (u >> 10)) & 1023u;
+}
+#endif
+
 //----- (004BD3C0) --------------------------------------------------------
 void __cdecl sub_4BD3C0(LPVOID lpMem)
 {
   int i; // eax
 
+#ifdef __3DS__
+  memset(s_abag_lut, 0, sizeof(s_abag_lut));
+#endif
   for ( i = sub_425940((int *)lpMem + 3); i; i = sub_425940((int *)lpMem + 3) )
     sub_4BD690(i);
   if ( *((_DWORD *)lpMem + 1) )
@@ -19900,6 +19920,12 @@ _DWORD *__cdecl sub_4BD420(int a1, int a2)
 {
   _DWORD *result; // eax
 
+#ifdef __3DS__
+  uint32_t idx = nox_abag_lut_idx(a2);
+  _DWORD *cached = s_abag_lut[idx];
+  if ( cached && cached[13] == a1 && cached[4] == a2 && cached[5] != 0 )
+    return cached;
+#endif
   result = *(_DWORD **)(a1 + 12);
   if ( result == (_DWORD *)(a1 + 12) )
     return 0;
@@ -19909,6 +19935,9 @@ _DWORD *__cdecl sub_4BD420(int a1, int a2)
     if ( result == (_DWORD *)(a1 + 12) )
       return 0;
   }
+#ifdef __3DS__
+  s_abag_lut[idx] = result;
+#endif
   return result;
 }
 
@@ -19917,6 +19946,9 @@ _DWORD *__cdecl sub_4BD450(int a1)
 {
   _DWORD *result; // eax
 
+#ifdef __3DS__
+  memset(s_abag_lut, 0, sizeof(s_abag_lut));
+#endif
   for ( result = *(_DWORD **)(a1 + 12); result != (_DWORD *)(a1 + 12); result = (_DWORD *)*result )
     result[5] = 0;
   return result;
@@ -19970,6 +20002,9 @@ LABEL_19:
       sub_486AA0(*a1, v5[4], v5 + 14);
       sub_425900(a1 + 3, v5);
       v5[5] = 1;
+#ifdef __3DS__
+      s_abag_lut[nox_abag_lut_idx(a2)] = v5;
+#endif
       sub_486E00((int)*a1);
       return v5;
     }
@@ -20056,6 +20091,12 @@ int __cdecl sub_4BD690(int a1)
 {
   _DWORD **i; // esi
 
+#ifdef __3DS__
+  uint32_t idx = nox_abag_lut_idx(*(_DWORD *)(a1 + 16));
+  if ( s_abag_lut[idx] == (_DWORD *)a1 )
+    s_abag_lut[idx] = 0;
+  *(_DWORD *)(a1 + 20) = 0;
+#endif
   if ( *(_DWORD *)(a1 + 4) != a1 )
     sub_425920((_DWORD **)a1);
   for ( i = (_DWORD **)sub_425940((int *)(a1 + 32)); i; i = (_DWORD **)sub_425940((int *)(a1 + 32)) )
