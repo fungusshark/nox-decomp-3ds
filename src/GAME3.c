@@ -19909,12 +19909,12 @@ _DWORD *__cdecl sub_4BD340(int a1, int a2, int a3, int a4)
 }
 
 #ifdef __3DS__
-static _DWORD *s_abag_lut[1024];
+static _DWORD *s_abag_lut[512];
 
 static inline uint32_t nox_abag_lut_idx(int id)
 {
   uint32_t u = (uint32_t)id;
-  return (u ^ (u >> 10)) & 1023u;
+  return (u ^ (u >> 9)) & 511u;
 }
 #endif
 

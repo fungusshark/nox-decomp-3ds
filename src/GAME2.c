@@ -3208,12 +3208,13 @@ int __cdecl sub_451850(int a2, int a3)
   if ( a3 )
   {
 #ifdef __3DS__
+    /* Use 16 KB (0x4000) chunks to unlock sub_43EE00's >= 0x4000 zero-copy fast path */
     if ( nox_3ds_get_state()->is_new_3ds )
-      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x800000, 768, 0x2000);
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x800000, 768, 0x4000);
     else
-      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x200000, 320, 0x2000);
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x200000, 320, 0x4000);
     if ( !*(_DWORD *)&byte_5D4594[1045424] )
-      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x100000, 200, 0x2000);
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x100000, 200, 0x4000);
 #else
     *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x100000, 200, 0x2000);
 #endif
@@ -9604,21 +9605,44 @@ BOOL __cdecl sub_45A1D0(int a1)
 }
 
 #ifdef __3DS__
-/* Authoritative 8,192-slot open-addressed hash table (32 KB .bss) for networked
- * world drawables (sub_45A6F0/sub_45A720). Uses Knuth Algorithm R backward-shift
- * deletion on unlink/free (zero tombstones) and hashes only netcode drw[32]. */
-#define NOX_DRW_HT_CAP  8192u
-#define NOX_DRW_HT_MASK (NOX_DRW_HT_CAP - 1u)
-static _DWORD *s_net_drw_ht[NOX_DRW_HT_CAP];
+/* L1-resident 1,024-slot open-addressed hash table (4 KB hot working set, fitting
+ * cleanly inside Old 3DS's 16 KB L1 D-cache) for networked world drawables
+ * (sub_45A6F0/sub_45A720), backed by a cold overflow array if a custom map ever
+ * exceeds 768 simultaneous networked drawables. Never walks netcode==0 FX particles. */
+#define NOX_DRW_HT_CAP      1024u
+#define NOX_DRW_HT_MASK     (NOX_DRW_HT_CAP - 1u)
+#define NOX_DRW_HT_MAX_LOAD 768u
+#define NOX_DRW_OVF_CAP     4300u
+static _DWORD  *s_net_drw_ht[NOX_DRW_HT_CAP];
+static uint32_t s_net_drw_ht_cnt = 0;
+static _DWORD  *s_net_drw_ovf[NOX_DRW_OVF_CAP];
+static uint32_t s_net_drw_ovf_cnt = 0;
 
 static inline uint32_t nox_drw_ht_hash(int nc)
 {
-  return ((uint32_t)nc * 2654435761u) >> 19;
+  return ((uint32_t)nc * 2654435761u) >> 22;
 }
 
 static inline void nox_drw_cache_clear(void)
 {
   memset(s_net_drw_ht, 0, sizeof(s_net_drw_ht));
+  s_net_drw_ht_cnt = 0;
+  s_net_drw_ovf_cnt = 0;
+}
+
+static inline void nox_drw_ht_put_primary(_DWORD *drw)
+{
+  uint32_t idx = nox_drw_ht_hash((int)drw[32]);
+  for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
+  {
+    if ( !s_net_drw_ht[idx] )
+    {
+      s_net_drw_ht[idx] = drw;
+      ++s_net_drw_ht_cnt;
+      return;
+    }
+    idx = (idx + 1u) & NOX_DRW_HT_MASK;
+  }
 }
 
 void nox_3ds_drw_net_insert(_DWORD *drw)
@@ -9633,11 +9657,23 @@ void nox_3ds_drw_net_insert(_DWORD *drw)
       return;
     if ( !cur )
     {
-      s_net_drw_ht[idx] = drw;
-      return;
+      if ( s_net_drw_ht_cnt < NOX_DRW_HT_MAX_LOAD )
+      {
+        s_net_drw_ht[idx] = drw;
+        ++s_net_drw_ht_cnt;
+        return;
+      }
+      break;
     }
     idx = (idx + 1u) & NOX_DRW_HT_MASK;
   }
+  for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+  {
+    if ( s_net_drw_ovf[k] == drw )
+      return;
+  }
+  if ( s_net_drw_ovf_cnt < NOX_DRW_OVF_CAP )
+    s_net_drw_ovf[s_net_drw_ovf_cnt++] = drw;
 }
 
 static inline void nox_drw_cache_evict(_DWORD *drw)
@@ -9649,7 +9685,7 @@ static inline void nox_drw_cache_evict(_DWORD *drw)
   {
     _DWORD *cur = s_net_drw_ht[i];
     if ( !cur )
-      return;
+      break;
     if ( cur == drw )
     {
       uint32_t j = i;
@@ -9668,9 +9704,20 @@ static inline void nox_drw_cache_evict(_DWORD *drw)
         }
       }
       s_net_drw_ht[i] = NULL;
+      --s_net_drw_ht_cnt;
+      if ( s_net_drw_ovf_cnt > 0 )
+        nox_drw_ht_put_primary(s_net_drw_ovf[--s_net_drw_ovf_cnt]);
       return;
     }
     i = (i + 1u) & NOX_DRW_HT_MASK;
+  }
+  for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+  {
+    if ( s_net_drw_ovf[k] == drw )
+    {
+      s_net_drw_ovf[k] = s_net_drw_ovf[--s_net_drw_ovf_cnt];
+      return;
+    }
   }
 }
 #endif
@@ -9947,10 +9994,19 @@ _DWORD *__cdecl sub_45A6F0(int a1)
     {
       _DWORD *cand = s_net_drw_ht[idx];
       if ( !cand )
-        return 0;
+        break;
       if ( (int)cand[32] == a1 && !(cand[28] & 0x20400000) )
         return cand;
       idx = (idx + 1u) & NOX_DRW_HT_MASK;
+    }
+    if ( __builtin_expect(s_net_drw_ovf_cnt != 0, 0) )
+    {
+      for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+      {
+        _DWORD *cand = s_net_drw_ovf[k];
+        if ( (int)cand[32] == a1 && !(cand[28] & 0x20400000) )
+          return cand;
+      }
     }
     return 0;
   }
@@ -9980,10 +10036,19 @@ _DWORD *__cdecl sub_45A720(int a1)
     {
       _DWORD *cand = s_net_drw_ht[idx];
       if ( !cand )
-        return 0;
+        break;
       if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
         return cand;
       idx = (idx + 1u) & NOX_DRW_HT_MASK;
+    }
+    if ( __builtin_expect(s_net_drw_ovf_cnt != 0, 0) )
+    {
+      for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+      {
+        _DWORD *cand = s_net_drw_ovf[k];
+        if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
+          return cand;
+      }
     }
     return 0;
   }
@@ -44644,7 +44709,7 @@ char *__cdecl sub_4866F0(const char *a1, const char *a2)
   *((_DWORD *)v2 + 67) = v10;
 #ifdef __3DS__
   if ( v10 )
-    setvbuf(v10, NULL, _IOFBF, 8192);
+    setvbuf(v10, NULL, _IOFBF, 16384);
 #endif
   if ( !v10 || sub_40ADD0(v17, 0xCu, 1u, v6) != 1 )
     goto LABEL_27;

@@ -81,8 +81,6 @@ typedef struct {
     int16_t  probe0_y;
     int16_t  probe1_x;   /* bit-15 occlusion probe 1 in 640x480 SW buffer */
     int16_t  probe1_y;
-    int16_t  next_p0;    /* O(1) coordinate hash chain next for probe0 */
-    int16_t  next_p1;    /* O(1) coordinate hash chain next for probe1 */
     uint16_t rgb555;
     uint8_t  tier;       /* font_tier_t */
     uint8_t  clip_en;
@@ -211,54 +209,25 @@ static bool           s_stock_loaded[FONT_SLOTS];
 static int            s_stock_h[FONT_SLOTS] = { 10, 18, 12, 8 };
 static uint8_t        s_stock_w[FONT_SLOTS][FONT_GLYPH_COUNT];
 
-#define PROBE_HASH_BUCKETS 2048u
+/* L1-resident 4,096-bit (512 B/screen = 1 KB total) Bloom filter guarding
+ * bit-15 probe retirement so non-overwritten background pixels skip the O(N)
+ * scan in 1 L1 cache hit without inflating queued_glyph_t or thrashing L1. */
+#define PROBE_BLOOM_WORDS 128u
 
 static queued_glyph_t s_queues[FONT_SCREENS][FONT_MAX_GLYPHS];
 static int            s_counts[FONT_SCREENS] = { 0, 0 };
 static int            s_resolved_upto[FONT_SCREENS] = { 0, 0 };
-static int16_t        s_probe_head[FONT_SCREENS][PROBE_HASH_BUCKETS];
+static uint32_t       s_probe_bloom[FONT_SCREENS][PROBE_BLOOM_WORDS];
 
 static inline void reset_screen_glyphs(int screen)
 {
     s_counts[screen] = 0;
-    memset(s_probe_head[screen], 0xFF, sizeof(s_probe_head[screen]));
+    memset(s_probe_bloom[screen], 0, sizeof(s_probe_bloom[screen]));
 }
 
-static inline uint32_t probe_coord_hash(int x, int y)
+static inline uint32_t probe_bloom_bit(int x, int y)
 {
-    return (((uint32_t)(y * 641 + x)) * 2654435761u) >> 21;
-}
-
-static void retire_probe_pixel(int screen, int px, int py)
-{
-    uint32_t h = probe_coord_hash(px, py);
-    queued_glyph_t *arr = s_queues[screen];
-    int16_t *prev = &s_probe_head[screen][h];
-    int16_t cur = *prev;
-    while (cur >= 0) {
-        int idx = (int)((uint16_t)cur >> 1);
-        int which = (int)((uint16_t)cur & 1u);
-        queued_glyph_t *g = &arr[idx];
-        int16_t next = which ? g->next_p1 : g->next_p0;
-        if (which == 0) {
-            if (g->probe0_x == px && g->probe0_y == py) {
-                g->probe0_x = -1;
-                g->next_p0 = -1;
-                *prev = next;
-            } else {
-                prev = &g->next_p0;
-            }
-        } else {
-            if (g->probe1_x == px && g->probe1_y == py) {
-                g->probe1_x = -1;
-                g->next_p1 = -1;
-                *prev = next;
-            } else {
-                prev = &g->next_p1;
-            }
-        }
-        cur = next;
-    }
+    return (((uint32_t)(y * 641 + x)) * 2654435761u) >> 20;
 }
 
 #define UI_MAX_SCROLLBARS 24
@@ -852,17 +821,30 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
     bool has_probes = (sw_rows && p0y >= 0 && p0x >= 0 && p1y >= 0 && p1x >= 0);
     if (has_probes) {
         /* If bit 15 is currently clear at a probe pixel, an opaque software draw
-         * (e.g. a popup/modal background) has overwritten this pixel since any
-         * earlier glyph was queued. Retire matching probes on earlier glyphs BEFORE
-         * re-stamping 0x8000u so foreground text never resurrects occluded text. */
-        bool p0_cleared = ((sw_rows[p0y][p0x] & 0x8000u) == 0);
-        bool p1_cleared = ((sw_rows[p1y][p1x] & 0x8000u) == 0);
-        if ((p0_cleared || p1_cleared) && cnt > 0) {
-            if (p0_cleared)
-                retire_probe_pixel(screen, p0x, p0y);
-            if (p1_cleared && (p1x != p0x || p1y != p0y))
-                retire_probe_pixel(screen, p1x, p1y);
+         * (e.g. a popup/modal background) may have overwritten this pixel since an
+         * earlier glyph was queued. Consult the 512 B Bloom filter first so fresh
+         * background pixels skip scanning earlier glyphs in 1 L1 cache hit. */
+        uint32_t b0 = probe_bloom_bit(p0x, p0y);
+        uint32_t b1 = probe_bloom_bit(p1x, p1y);
+        bool c0 = ((sw_rows[p0y][p0x] & 0x8000u) == 0)
+               && ((s_probe_bloom[screen][b0 >> 5] & (1u << (b0 & 31u))) != 0);
+        bool c1 = ((sw_rows[p1y][p1x] & 0x8000u) == 0)
+               && ((s_probe_bloom[screen][b1 >> 5] & (1u << (b1 & 31u))) != 0);
+        if ((c0 || c1) && cnt > 0) {
+            queued_glyph_t *arr = s_queues[screen];
+            for (int k = 0; k < cnt; ++k) {
+                if (c0) {
+                    if (arr[k].probe0_x == p0x && arr[k].probe0_y == p0y) arr[k].probe0_x = -1;
+                    if (arr[k].probe1_x == p0x && arr[k].probe1_y == p0y) arr[k].probe1_x = -1;
+                }
+                if (c1) {
+                    if (arr[k].probe0_x == p1x && arr[k].probe0_y == p1y) arr[k].probe0_x = -1;
+                    if (arr[k].probe1_x == p1x && arr[k].probe1_y == p1y) arr[k].probe1_x = -1;
+                }
+            }
         }
+        s_probe_bloom[screen][b0 >> 5] |= (1u << (b0 & 31u));
+        s_probe_bloom[screen][b1 >> 5] |= (1u << (b1 & 31u));
         sw_rows[p0y][p0x] |= 0x8000u;
         sw_rows[p1y][p1x] |= 0x8000u;
     }
@@ -880,19 +862,11 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
         q->probe0_y = (int16_t)p0y;
         q->probe1_x = (int16_t)p1x;
         q->probe1_y = (int16_t)p1y;
-        uint32_t h0 = probe_coord_hash(p0x, p0y);
-        q->next_p0 = s_probe_head[screen][h0];
-        s_probe_head[screen][h0] = (int16_t)((cnt << 1) | 0);
-        uint32_t h1 = probe_coord_hash(p1x, p1y);
-        q->next_p1 = s_probe_head[screen][h1];
-        s_probe_head[screen][h1] = (int16_t)((cnt << 1) | 1);
     } else {
         q->probe0_x = -1;
         q->probe0_y = -1;
         q->probe1_x = -1;
         q->probe1_y = -1;
-        q->next_p0 = -1;
-        q->next_p1 = -1;
     }
     q->rgb555   = rgb555;
     q->tier     = (uint8_t)TIER_CRISP;

@@ -12840,7 +12840,8 @@ LABEL_10:
       v6 = i[4];
       i[3] = 0;
 #ifdef __3DS__
-      i[1] = *(_DWORD *)&byte_5D4594[2495920] + 400;
+      /* 650 ms RTO: avoids spurious 2.4 GHz Wi-Fi retransmits on ~200 ms WAN OpenNox servers */
+      i[1] = *(_DWORD *)&byte_5D4594[2495920] + 650;
 #else
       i[1] = *(_DWORD *)&byte_5D4594[2495920] + 2000;
 #endif
