@@ -35,6 +35,8 @@ extern int sub_4984B0(int dr);                   /* client drawable visible / LO
 extern int sub_4356C0(int dr, char enchant);     /* client drawable enchant check (0=invis, 21=infravision) */
 extern int sub_419150(int team_a, int team_b);   /* same-team check */
 extern int sub_4C3220(int dr);                   /* owned conjurer summon check */
+extern int sub_40A5C0(int a1);                   /* game-mode flag test (6144 = quest/arena bypass) */
+extern int sub_57B450(int *dr);                  /* pickup allowed by server rules (Advanced Rules) */
 extern char *sub_417040(int net_code);           /* client player_info lookup by net_code */
 
 /* Input injectors (src/input.c) */
@@ -149,10 +151,10 @@ static void aim_friction_cb(int dr, int userdata)
     base = (const uint8_t *)(uintptr_t)dr;
 
     /* Fast integer pre-filter: players (0x4), monsters (0x2), or ground
-     * equippable items (PICKUP 0x80000000 + WEAPON/ARMOR/WAND 0x03001000). */
+     * pickups (PICKUP 0x80000000, filtered by server rules below). */
     cls = nox_read_u32(base + 112);
     is_unit  = (cls & 0x6u) != 0;
-    is_equip = ((cls & 0x80000000u) != 0 && (cls & 0x03001000u) != 0);
+    is_equip = ((cls & 0x80000000u) != 0);
     if (!is_unit && !is_equip)
         return;
 
@@ -208,11 +210,16 @@ static void aim_friction_cb(int dr, int userdata)
         ctx->best_enemy_dy = dy;
         ctx->found_enemy   = true;
     } else {
-        /* Equippable ground item (weapon, armor, wand/staff) — only matters
+        /* Pickable ground item (any allowed pickup) — only matters
          * if no enemy is inside the friction bubble. */
         if (ctx->found_enemy || d2 >= ctx->best_item_d2)
             return;
         if (!sub_4984B0(dr))
+            return;
+        /* Only pickups the engine would let us grab (same test that picks the
+         * pickup vs. disallowed cursor in sub_4772xx): skip items blocked by
+         * server rules (Advanced Rules weapon/armor/etc. restrictions). */
+        if (!sub_40A5C0(6144) && !sub_57B450((int *)(uintptr_t)dr))
             return;
 
         ctx->best_item_d2 = d2;
