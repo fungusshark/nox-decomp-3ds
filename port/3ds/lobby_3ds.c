@@ -71,10 +71,10 @@ static size_t        g_netlog_bytes       = 0;
 
 void nox_3ds_net_log(const char *fmt, ...)
 {
-    if (!fmt)
+    static int s_file_log_enabled = -1;
+    if (!s_file_log_enabled)
         return;
 
-    static int s_file_log_enabled = -1;
     if (s_file_log_enabled < 0) {
         if (nox_env_truthy(getenv("NOX_3DS_NET_LOG")) != 0) {
             s_file_log_enabled = 1;
@@ -90,7 +90,12 @@ void nox_3ds_net_log(const char *fmt, ...)
                 s_file_log_enabled = 0;
             }
         }
+        if (!s_file_log_enabled)
+            return;
     }
+
+    if (!fmt)
+        return;
 
     if (!g_netlog_lock_inited) {
         RecursiveLock_Init(&g_netlog_lock);
@@ -107,9 +112,6 @@ void nox_3ds_net_log(const char *fmt, ...)
 
     uint32_t ms = nox_3ds_get_ticks_ms();
     fprintf(stderr, "[%ums] %s\n", (unsigned)ms, msg);
-
-    if (!s_file_log_enabled)
-        return;
 
     RecursiveLock_Lock(&g_netlog_lock);
     if (g_netlog_bytes < NOX_3DS_NET_LOG_CAP) {

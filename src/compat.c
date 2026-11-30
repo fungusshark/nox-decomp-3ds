@@ -2668,6 +2668,7 @@ BOOL WINAPI SetEvent(HANDLE hEvent)
 DWORD WINAPI WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
 {
     DWORD result = (DWORD)-1;
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__3DS__)
     struct timespec tv;
 
     clock_gettime(CLOCK_REALTIME, &tv);
@@ -2678,6 +2679,7 @@ DWORD WINAPI WaitForSingleObject(HANDLE hHandle, DWORD dwMilliseconds)
         tv.tv_sec++;
         tv.tv_nsec -= 1000000000;
     }
+#endif
 
     switch ((DWORD)hHandle >> 16)
     {

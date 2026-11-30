@@ -13398,9 +13398,45 @@ unsigned __int8 *__cdecl sub_40ED60(int a1, unsigned int a2, _DWORD *a3)
   int v4; // ebx
   int **v5; // eax
   unsigned int v6; // edx
+#ifndef __3DS__
   unsigned __int8 *v7; // edi
   unsigned __int8 *result; // eax
+#endif
 
+#ifdef __3DS__
+  v3 = *(int ****)&byte_5D4594[4 * (a1 + 32 * a2) + 210036];
+  v4 = 0;
+  if ( !v3 || !*v3 )
+  {
+    *a3 = 0;
+    return &byte_5D4594[207988];
+  }
+  uint32_t pkt_cap = sub_40A5C0(1) ? 0x800u : NOX_NET_MAX_PACKET_PAYLOAD;
+  v5 = sub_420A90(v3, &a2);
+  if ( v5 )
+  {
+    v6 = a2;
+    while ( 1 )
+    {
+      if ( (uint32_t)v4 + v6 <= 0x800u )
+        memcpy(&byte_5D4594[v4 + 207988], v5, v6);
+      v4 += v6;
+      if ( !*v3 )
+        break;
+      uint32_t next_len = (uint32_t)(uintptr_t)(*v3)[1];
+      if ( v4 > 0 && (uint32_t)v4 + next_len > pkt_cap )
+        break;
+      v5 = sub_420A90(v3, &a2);
+      if ( !v5 )
+        break;
+      v6 = a2;
+    }
+    *a3 = v4;
+    return &byte_5D4594[207988];
+  }
+  *a3 = 0;
+  return &byte_5D4594[207988];
+#else
   v3 = *(int ****)&byte_5D4594[4 * (a1 + 32 * a2) + 210036];
   v4 = 0;
   memset(&byte_5D4594[207988], 0, 0x800u);
@@ -13433,6 +13469,7 @@ unsigned __int8 *__cdecl sub_40ED60(int a1, unsigned int a2, _DWORD *a3)
     result = &byte_5D4594[207988];
   }
   return result;
+#endif
 }
 
 //----- (0040EE10) --------------------------------------------------------
@@ -13440,6 +13477,28 @@ int __cdecl sub_40EE10(unsigned int a1, int a2, unsigned int a3)
 {
   unsigned __int8 *v3; // eax
 
+#ifdef __3DS__
+  unsigned int qtype = a3;
+  unsigned int out_len = 0;
+  v3 = sub_40ED60(a2, qtype, &out_len);
+  if ( !v3 || out_len == 0 )
+  {
+    sub_5528B0(a1, 1);
+    return 1;
+  }
+  for ( int iter = 0; ; )
+  {
+    sub_552640(a1, v3, (signed int)out_len, 0);
+    sub_5528B0(a1, 1);
+    if ( ++iter >= 4 )
+      break;
+    out_len = 0;
+    v3 = sub_40ED60(a2, qtype, &out_len);
+    if ( !v3 || out_len == 0 )
+      break;
+  }
+  return 1;
+#else
   v3 = sub_40ED60(a2, a3, &a3);
   if ( v3 )
   {
@@ -13447,6 +13506,7 @@ int __cdecl sub_40EE10(unsigned int a1, int a2, unsigned int a3)
     sub_5528B0(a1, 1);
   }
   return 1;
+#endif
 }
 
 //----- (0040EE60) --------------------------------------------------------
@@ -46281,8 +46341,18 @@ int __cdecl sub_435A10(signed int *a1)
   v1[87] = byte_5D4594[2661907];
   v1[67] = byte_5D4594[2661959];
   sub_48D740();
-  nox_write_u32(&Data[97], (uint32_t)v5);
-  nox_write_u32(&Data[101], (uint32_t)v4);
+#ifdef __3DS__
+  if ( !sub_40A5C0(1) )
+  {
+    nox_write_u32(&Data[97], (uint32_t)NOX_3DS_VP_W);
+    nox_write_u32(&Data[101], (uint32_t)NOX_3DS_VP_H);
+  }
+  else
+#endif
+  {
+    nox_write_u32(&Data[97], (uint32_t)v5);
+    nox_write_u32(&Data[101], (uint32_t)v4);
+  }
   sub_420120(&Data[105]);
   if ( !sub_43AF70() )
     sub_40E0D0((int)&Data[105], (LPCSTR)&byte_587000[86344], 0);
@@ -53308,7 +53378,6 @@ LABEL_24:
                                             || in3ds->touch_up))));
           int bot_active = (!s_bot_was_gameplay
                             || !world_mode
-                            || minimap_on
                             || ui_drawer_open
                             || sub_477600()
                             || ui_touch

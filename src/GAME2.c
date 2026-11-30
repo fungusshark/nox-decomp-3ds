@@ -41152,9 +41152,9 @@ char __cdecl sub_482910(int a1, int a2)
   *(_DWORD *)(v22 + 28) = *(_DWORD *)(a1 + 425);
   *(_DWORD *)(v22 + 32) = *(_DWORD *)(a1 + 429);
   *(_DWORD *)(v22 + 36) = *(_DWORD *)(a1 + 433);
-  *(_DWORD *)(v22 + 40) = *(_DWORD *)(a1 + 437);
+  nox_write_u32((void *)(v22 + 40), nox_read_u32((const void *)(a1 + 437)));
   v23 = v2 + v22;
-  *(_WORD *)(v23 + 2) = *(_WORD *)(a1 + 441);
+  nox_write_u16((void *)(v23 + 2), nox_read_u16((const void *)(a1 + 441)));
   *(_DWORD *)(v23 + 4) = *(_DWORD *)(a1 + 443);
   *(_DWORD *)(v23 + 8) = *(_DWORD *)(a1 + 447);
   *(_DWORD *)(v23 + 12) = *(_DWORD *)(a1 + 451);
@@ -48882,28 +48882,70 @@ int __cdecl sub_48D560(unsigned __int16 a1)
   return 1;
 }
 
+#ifdef __3DS__
+#define NOX_CC_POOL_SLOTS 64u
+#define NOX_CC_SLOT_BYTES 296u
+static uint8_t s_cc_pool[NOX_CC_POOL_SLOTS][NOX_CC_SLOT_BYTES] __attribute__((aligned(8)));
+static uint64_t s_cc_pool_used = 0;
+
+static inline void *nox_cc_alloc(size_t sz)
+{
+  if ( s_cc_pool_used != ~0ULL && sz <= NOX_CC_SLOT_BYTES )
+  {
+    uint32_t slot = (uint32_t)__builtin_ctzll(~s_cc_pool_used);
+    s_cc_pool_used |= (1ULL << slot);
+    memset(s_cc_pool[slot], 0, 32u);
+    return s_cc_pool[slot];
+  }
+  return calloc(sz, 1u);
+}
+
+static inline void nox_cc_free(void *p)
+{
+  uintptr_t off = (uintptr_t)p - (uintptr_t)s_cc_pool;
+  if ( off < sizeof(s_cc_pool) )
+  {
+    uint32_t slot = (uint32_t)(off / NOX_CC_SLOT_BYTES);
+    s_cc_pool_used &= ~(1ULL << slot);
+    return;
+  }
+  free(p);
+}
+#endif
+
 //----- (0048D5A0) --------------------------------------------------------
 _DWORD *__cdecl sub_48D5A0(int a1)
 {
   _DWORD *result; // eax
   _DWORD *v2; // ebx
+  uint16_t seq = nox_read_u16((const void *)(a1 + 1));
+  uint16_t expected = *(unsigned __int16 *)&byte_5D4594[1197360];
 
-  result = (_DWORD *)sub_48D4F0(*(unsigned __int16 *)&byte_5D4594[1197360], *(_WORD *)(a1 + 1));
+  result = (_DWORD *)sub_48D4F0(expected, seq);
   if ( !result )
   {
-    result = (_DWORD *)sub_48D560(*(_WORD *)(a1 + 1));
+    result = (_DWORD *)sub_48D560(seq);
     if ( !result )
     {
-      result = calloc(*(unsigned __int8 *)(a1 + 3) + 32, 1u);
+      uint8_t len = *(unsigned __int8 *)(a1 + 3);
+#ifdef __3DS__
+      result = (_DWORD *)nox_cc_alloc((size_t)len + 32u);
+#else
+      result = calloc(len + 32, 1u);
+#endif
       v2 = result;
       if ( result )
       {
         sub_425770(result);
-        v2[2] = *(unsigned __int16 *)(a1 + 1);
-        *((_WORD *)v2 + 12) = *(unsigned __int8 *)(a1 + 3);
+        v2[2] = seq;
+        *((_WORD *)v2 + 12) = len;
+#ifdef __3DS__
+        *((_QWORD *)v2 + 2) = (expected == seq) ? 0ULL : (uint64_t)sub_416BB0();
+#else
         *((_QWORD *)v2 + 2) = sub_416BB0();
-        qmemcpy(v2 + 8, (const void *)(a1 + 4), *(unsigned __int8 *)(a1 + 3));
-        if ( *(_WORD *)&byte_5D4594[1197360] == *(_WORD *)(a1 + 1) )
+#endif
+        qmemcpy(v2 + 8, (const void *)(a1 + 4), len);
+        if ( expected == seq )
           *(_DWORD *)&byte_5D4594[1197352] = v2;
         result = (_DWORD *)sub_425790((int *)&byte_5D4594[1197340], v2);
       }
@@ -48952,7 +48994,11 @@ int sub_48D660()
       sub_48EA70(31, (unsigned int)(v1 + 8), *((unsigned __int16 *)v1 + 12));
       ++*(_WORD *)&byte_5D4594[1197360];
       sub_425920((_DWORD **)v1);
+#ifdef __3DS__
+      nox_cc_free(v1);
+#else
       free(v1);
+#endif
       v1 = v2;
     }
     while ( v2 );
@@ -48968,6 +49014,9 @@ int sub_48D740()
   int result; // eax
 
   sub_425760(&byte_5D4594[1197340]);
+#ifdef __3DS__
+  s_cc_pool_used = 0;
+#endif
   result = 0;
   *(_DWORD *)&byte_5D4594[1197352] = 0;
   *(_DWORD *)&byte_5D4594[1197356] = 0;
@@ -48989,12 +49038,21 @@ _DWORD *sub_48D760()
     {
       v1 = sub_4258A0(v0);
       sub_425920((_DWORD **)v0);
+#ifdef __3DS__
+      nox_cc_free(v0);
+#else
       free(v0);
+#endif
       v0 = v1;
     }
     while ( v1 );
   }
   result = sub_425760(&byte_5D4594[1197340]);
+#ifdef __3DS__
+  s_cc_pool_used = 0;
+  *(_DWORD *)&byte_5D4594[1197352] = 0;
+  *(_DWORD *)&byte_5D4594[1197356] = 0;
+#endif
   *(_WORD *)&byte_5D4594[1197360] = 0;
   return result;
 }
@@ -53666,13 +53724,17 @@ LABEL_1119:
             {
               v301 = sub_45A360(
                        *(int *)&byte_5D4594[1200904],
-                       *(unsigned __int16 *)(v3 + 6),
-                       *(unsigned __int16 *)(v3 + 8));
-              *(_BYTE *)(v301 + 432) = 0;
-              *(_DWORD *)(v301 + 437) = *(_DWORD *)(v3 + 2);
-              *(_DWORD *)(v301 + 441) = *(_DWORD *)(v3 + 6);
-              *(_DWORD *)(v301 + 433) = *(unsigned __int16 *)(v3 + 10);
-              sub_49B950((_DWORD *)v301, *(unsigned __int16 *)(v3 + 10));
+                       nox_read_u16((const void *)(v3 + 6)),
+                       nox_read_u16((const void *)(v3 + 8)));
+              if ( v301 )
+              {
+                uint16_t dur = nox_read_u16((const void *)(v3 + 10));
+                *(_BYTE *)(v301 + 432) = 0;
+                nox_write_u32((void *)(v301 + 437), nox_read_u32((const void *)(v3 + 2)));
+                nox_write_u32((void *)(v301 + 441), nox_read_u32((const void *)(v3 + 6)));
+                nox_write_u32((void *)(v301 + 433), dur);
+                sub_49B950((_DWORD *)v301, dur);
+              }
             }
             goto LABEL_1130;
           case 0x11u:
@@ -60247,8 +60309,8 @@ LABEL_17:
         if ( result )
         {
           *(_BYTE *)(result + 432) = 0;
-          *(_DWORD *)(result + 437) = *(_DWORD *)v3;
-          *(_DWORD *)(result + 441) = *((_DWORD *)v3 + 1);
+          nox_write_u32((void *)(result + 437), nox_read_u32((const void *)v3));
+          nox_write_u32((void *)(result + 441), nox_read_u32((const void *)((const char *)v3 + 4)));
           v11 = *(_DWORD *)&byte_5D4594[1304308];
           *(_DWORD *)&byte_5D4594[4 * *(_DWORD *)&byte_5D4594[1304308] + 1303540] = result;
           *(_DWORD *)&byte_5D4594[1304308] = v11 + 1;
@@ -60297,13 +60359,15 @@ _DWORD *__cdecl sub_49C160(int a1)
       *(_DWORD *)&byte_5D4594[1304392] = sub_44CFC0((CHAR *)&byte_587000[164488]);
       *(_DWORD *)&byte_5D4594[1304396] = sub_44CFC0((CHAR *)&byte_587000[164500]);
     }
-    v2 = sub_578B30(*(_WORD *)(a1 + 3));
+    uint16_t src_id = nox_read_u16((const void *)(a1 + 3));
+    uint16_t dst_id = nox_read_u16((const void *)(a1 + 5));
+    v2 = sub_578B30((__int16)src_id);
     v3 = v2;
-    v4 = sub_578B30(*(_WORD *)(a1 + 5));
+    v4 = sub_578B30((__int16)dst_id);
     v5 = v4;
-    v6 = sub_578B70(*(unsigned __int16 *)(a1 + 3)) ? sub_45A720(v3) : sub_45A6F0(v3);
+    v6 = sub_578B70(src_id) ? sub_45A720(v3) : sub_45A6F0(v3);
     v7 = v6;
-    result = sub_578B70(*(unsigned __int16 *)(a1 + 5)) ? sub_45A720(v5) : sub_45A6F0(v5);
+    result = sub_578B70(dst_id) ? sub_45A720(v5) : sub_45A6F0(v5);
     if ( v7 && result )
     {
       v8 = v7[3];
@@ -60341,10 +60405,10 @@ LABEL_21:
           if ( !result )
             return result;
           *((_BYTE *)result + 432) = 1;
-          *(_DWORD *)((char *)result + 437) = *(unsigned __int16 *)(a1 + 3);
-          *(_DWORD *)((char *)result + 441) = *(unsigned __int16 *)(a1 + 5);
+          nox_write_u32((char *)result + 437, src_id);
+          nox_write_u32((char *)result + 441, dst_id);
           v13 = 0;
-          *(_DWORD *)((char *)result + 433) = *(unsigned __int8 *)(a1 + 2);
+          nox_write_u32((char *)result + 433, *(unsigned __int8 *)(a1 + 2));
           v14 = &byte_5D4594[1303924];
           break;
         default:
@@ -60379,8 +60443,8 @@ int __cdecl sub_49C450(int a1)
     result = *v2;
     if ( *v2 )
     {
-      if ( *(unsigned __int16 *)(a1 + 3) == *(_DWORD *)(result + 437)
-        && *(unsigned __int16 *)(a1 + 5) == *(_DWORD *)(result + 441) )
+      if ( nox_read_u16((const void *)(a1 + 3)) == nox_read_u32((const void *)(result + 437))
+        && nox_read_u16((const void *)(a1 + 5)) == nox_read_u32((const void *)(result + 441)) )
       {
         break;
       }
