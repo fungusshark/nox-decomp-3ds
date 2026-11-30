@@ -41897,9 +41897,6 @@ LABEL_19:
 
       if ( alloc_sz <= g_vbag_arena_size && *(_DWORD *)&byte_5D4594[787200] )
       {
-        uint32_t arena_base = (uint32_t)*(_DWORD *)&byte_5D4594[787200];
-        uint32_t cur_frame = (uint32_t)*(_DWORD *)&byte_5D4594[2598000];
-        uint32_t promotions = 0;
         if ( g_vbag_write_off + alloc_sz > g_vbag_arena_size )
         {
           while ( g_vbag_fifo_count > 0 && g_vbag_fifo[g_vbag_fifo_head].start >= g_vbag_write_off )
@@ -41916,39 +41913,6 @@ LABEL_19:
           vbag_fifo_entry_t *head = &g_vbag_fifo[g_vbag_fifo_head];
           if ( (head->start < end_off && head->end > g_vbag_write_off) || g_vbag_fifo_count >= VBAG_FIFO_CAP )
           {
-            if ( promotions < 2u
-              && alloc_sz <= (g_vbag_arena_size >> 2)
-              && g_vbag_fifo_count < VBAG_FIFO_CAP - 1u
-              && head->start >= g_vbag_write_off
-              && head->end > head->start
-              && head->end + alloc_sz <= g_vbag_arena_size )
-            {
-              uint32_t hsz = head->end - head->start;
-              _DWORD *hseg = (_DWORD *)(*(_DWORD *)&byte_5D4594[787148] + 36u * (uint32_t)head->seg_idx);
-              if ( hsz <= 32768u
-                && hseg[0] == (int)(arena_base + head->start)
-                && hseg[6] != -1
-                && (uint32_t)hseg[3] <= hsz
-                && (uint32_t)(cur_frame - (uint32_t)hseg[1]) <= 1u )
-              {
-                /* Promote in-place without memmove so live pointers held across
-                 * nested sub_42FB30 calls (e.g. sub_4816D0) stay valid and L1 is untouched. */
-                uint32_t hstart = head->start;
-                uint32_t hend = head->end;
-                uint16_t hseg_idx = head->seg_idx;
-                g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
-                --g_vbag_fifo_count;
-                uint32_t ptail = (g_vbag_fifo_head + g_vbag_fifo_count) & (VBAG_FIFO_CAP - 1u);
-                g_vbag_fifo[ptail].start = hstart;
-                g_vbag_fifo[ptail].end = hend;
-                g_vbag_fifo[ptail].seg_idx = hseg_idx;
-                ++g_vbag_fifo_count;
-                g_vbag_write_off = hend;
-                ++promotions;
-                end_off = g_vbag_write_off + alloc_sz;
-                continue;
-              }
-            }
             vbag_evict_seg(head->seg_idx);
             g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
             --g_vbag_fifo_count;
@@ -53344,6 +53308,7 @@ LABEL_24:
             nox_3ds_skip_default_cursor_blit();
         }
         nox_3ds_set_top_render_active(false);
+        nox_3ds_net_pump_rx();
 
         /* --- Pass 2: Bottom Screen (Secondary SW buffer -> 320x240) --- */
         {
@@ -53366,6 +53331,7 @@ LABEL_24:
                                             || in3ds->touch_up))));
           int bot_active = (!s_bot_was_gameplay
                             || !world_mode
+                            || minimap_on
                             || ui_drawer_open
                             || sub_477600()
                             || ui_touch
@@ -53451,6 +53417,7 @@ LABEL_24:
                 nox_3ds_skip_default_cursor_blit();
             }
           }
+          nox_3ds_net_pump_rx();
         }
       }
 

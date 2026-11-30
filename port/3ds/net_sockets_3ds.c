@@ -40,6 +40,9 @@
 #define SOCKETS_FD_BASE         NOX_3DS_SOCKETS_FD_BASE
 #define SOC_MAX_DRAIN_PER_TICK  256u
 #define SOC_DRAIN_WINDOW_MS     16u       /* Half of a 30 Hz Nox tick (~33 ms) */
+#define SOC_UDP_MAX_DGRAM       2064u     /* OpenNox max UDP datagram is 2050 B (2048 payload + 2 hdr) */
+#define SOC_UDP_RX_POOL_CAP     64u       /* Shared userland FIFO pool across active UDP sockets */
+#define SOC_UDP_SLOT_MAX_QUEUE  48u       /* Per-socket queue cap so one socket cannot starve probes */
 /* Sockets are already configured O_NONBLOCK via fcntl() at creation time.
  * Never force MSG_DONTWAIT onto sendto()/send() (real soc:u rejects unsupported
  * per-call flags on SendTo); only fall back to MSG_DONTWAIT on recv if fcntl failed. */
@@ -79,23 +82,35 @@
 #define NOX_WSAEHOSTUNREACH     10065u
 
 typedef struct {
+    int16_t            next;
+    uint16_t           len;
+    struct sockaddr_in from;
+    uint8_t            buf[SOC_UDP_MAX_DGRAM];
+} soc_udp_rx_node_t;
+
+typedef struct {
     bool               in_use;
     int                real_fd;
     int                type;
     bool               nonblocking;
     bool               broadcast;
+    bool               rx_active;
     uint16_t           bound_port;
     uint32_t           last_rx_tick_ms;
     uint32_t           rx_count_this_tick;
-    bool               rx_valid;
-    uint16_t           rx_len;
-    struct sockaddr_in rx_from;
-    uint8_t            rx_buf[2048];
+    int16_t            rx_head;
+    int16_t            rx_tail;
+    uint16_t           rx_queued;
 } soc_slot_t;
 
 extern unsigned int last_socket_error;
 
 static soc_slot_t        g_soc_slots[MAX_SOC_SOCKS];
+static soc_udp_rx_node_t s_udp_rx_pool[SOC_UDP_RX_POOL_CAP];
+static int16_t           s_udp_rx_free_head   = -1;
+static uint16_t          s_udp_rx_free_count  = 0u;
+static bool              s_udp_rx_pool_inited = false;
+static uint32_t          g_udp_rx_active_mask = 0u;
 static nox_3ds_mutex_t  *g_soc_mutex     = NULL;
 static RecursiveLock     g_dns_lock;
 static u32              *g_soc_buffer    = NULL;
@@ -156,6 +171,147 @@ static soc_slot_t *lookup_slot(int vfd)
     return &g_soc_slots[idx];
 }
 
+static void soc_rx_pool_reset_locked(void)
+{
+    for (uint32_t i = 0; i < SOC_UDP_RX_POOL_CAP; ++i) {
+        s_udp_rx_pool[i].next = (i + 1u < SOC_UDP_RX_POOL_CAP) ? (int16_t)(i + 1u) : -1;
+        s_udp_rx_pool[i].len  = 0u;
+    }
+    s_udp_rx_free_head   = 0;
+    s_udp_rx_free_count  = SOC_UDP_RX_POOL_CAP;
+    s_udp_rx_pool_inited = true;
+    __atomic_store_n(&g_udp_rx_active_mask, 0u, __ATOMIC_RELAXED);
+    for (int i = 0; i < MAX_SOC_SOCKS; ++i) {
+        g_soc_slots[i].rx_active = false;
+        g_soc_slots[i].rx_head   = -1;
+        g_soc_slots[i].rx_tail   = -1;
+        g_soc_slots[i].rx_queued = 0u;
+    }
+}
+
+static void soc_slot_flush_rx_locked(soc_slot_t *s)
+{
+    if (!s || !s_udp_rx_pool_inited) {
+        if (s) {
+            s->rx_head   = -1;
+            s->rx_tail   = -1;
+            s->rx_queued = 0u;
+        }
+        return;
+    }
+    int16_t cur = s->rx_head;
+    uint32_t guard = 0u;
+    while (cur >= 0 && (uint32_t)cur < SOC_UDP_RX_POOL_CAP && guard++ < SOC_UDP_RX_POOL_CAP) {
+        int16_t nxt = s_udp_rx_pool[cur].next;
+        s_udp_rx_pool[cur].len  = 0u;
+        s_udp_rx_pool[cur].next = s_udp_rx_free_head;
+        s_udp_rx_free_head      = cur;
+        s_udp_rx_free_count++;
+        cur = nxt;
+    }
+    s->rx_head   = -1;
+    s->rx_tail   = -1;
+    s->rx_queued = 0u;
+}
+
+static void soc_slot_pop_rx_locked(soc_slot_t *s, bool count_tick)
+{
+    if (!s || s->rx_head < 0 || (uint32_t)s->rx_head >= SOC_UDP_RX_POOL_CAP)
+        return;
+    int16_t h = s->rx_head;
+    int16_t nxt = s_udp_rx_pool[h].next;
+    s->rx_head = nxt;
+    if (nxt < 0)
+        s->rx_tail = -1;
+    if (s->rx_queued > 0u)
+        s->rx_queued--;
+    s_udp_rx_pool[h].len  = 0u;
+    s_udp_rx_pool[h].next = s_udp_rx_free_head;
+    s_udp_rx_free_head    = h;
+    s_udp_rx_free_count++;
+
+    if (count_tick) {
+        uint32_t now_ms = nox_3ds_get_ticks_ms();
+        if (s->rx_count_this_tick == 0u ||
+            (uint32_t)(now_ms - s->last_rx_tick_ms) >= SOC_DRAIN_WINDOW_MS) {
+            s->last_rx_tick_ms = now_ms;
+            s->rx_count_this_tick = 1u;
+        } else {
+            s->rx_count_this_tick++;
+        }
+    }
+}
+
+static int soc_pump_slot_locked(soc_slot_t *s, int vfd, bool log_err, uint32_t max_pkts)
+{
+    if (!s || !s->in_use || s->real_fd < 0 || s->type != SOCK_DGRAM)
+        return 0;
+    if (!s_udp_rx_pool_inited)
+        soc_rx_pool_reset_locked();
+
+    int pumped = 0;
+    int rx_flags = SOC_SAFE_RECV_FLAGS(0, s->nonblocking);
+    /* Inductive pool-floor invariant (free_count >= empty_slots):
+     * allow a slot to queue its 2nd+ packet only while free_count > MAX_SOC_SOCKS,
+     * guaranteeing every empty UDP socket always has >= 1 free node for FIONREAD. */
+    while ((uint32_t)pumped < max_pkts &&
+           s->rx_queued < SOC_UDP_SLOT_MAX_QUEUE &&
+           s_udp_rx_free_head >= 0 &&
+           (s->rx_queued == 0u || s_udp_rx_free_count > MAX_SOC_SOCKS)) {
+        int16_t nidx = s_udp_rx_free_head;
+        soc_udp_rx_node_t *node = &s_udp_rx_pool[nidx];
+        ssize_t got = -1;
+        int got_err = EWOULDBLOCK;
+
+        for (int tries = 0; tries < 16; ++tries) {
+            socklen_t fl = (socklen_t)sizeof(node->from);
+            memset(&node->from, 0, sizeof(node->from));
+            ssize_t r = recvfrom(s->real_fd, node->buf, SOC_UDP_MAX_DGRAM, rx_flags,
+                                 (struct sockaddr *)&node->from, &fl);
+            if (r >= 0) {
+                got = r;
+                break;
+            }
+            int e = (errno > 0) ? errno : -errno;
+            if (e == 0 && r < -1)
+                e = -(int)r;
+            if (e == ECONNRESET || e == ECONNREFUSED || e == EHOSTUNREACH || e == ENETUNREACH)
+                continue;
+            got_err = e;
+            break;
+        }
+
+        if (got < 0) {
+            if (log_err && got_err != EWOULDBLOCK && got_err != EAGAIN && got_err != 0) {
+                static uint32_t s_last_rxerr_ms = 0;
+                uint32_t now_ms = nox_3ds_get_ticks_ms();
+                if (s_last_rxerr_ms == 0u || (uint32_t)(now_ms - s_last_rxerr_ms) >= 1000u) {
+                    s_last_rxerr_ms = now_ms ? now_ms : 1u;
+                    nox_3ds_net_log("[net3ds:soc] UDP pump recvfrom(vfd=%d, rfd=%d, flags=0x%x) err=%d",
+                                    vfd, s->real_fd, rx_flags, got_err);
+                }
+            }
+            break;
+        }
+
+        s_udp_rx_free_head = node->next;
+        s_udp_rx_free_count--;
+        size_t store_n = ((size_t)got <= SOC_UDP_MAX_DGRAM) ? (size_t)got : SOC_UDP_MAX_DGRAM;
+        node->len  = (uint16_t)store_n;
+        node->next = -1;
+        if (s->rx_tail >= 0) {
+            s_udp_rx_pool[s->rx_tail].next = nidx;
+            s->rx_tail = nidx;
+        } else {
+            s->rx_head = nidx;
+            s->rx_tail = nidx;
+        }
+        s->rx_queued++;
+        pumped++;
+    }
+    return pumped;
+}
+
 static bool soc_ensure_init_locked(void)
 {
     if (g_soc_inited)
@@ -199,6 +355,7 @@ static bool soc_ensure_init_locked(void)
         g_soc_slots[i].in_use = false;
         g_soc_slots[i].real_fd = -1;
     }
+    soc_rx_pool_reset_locked();
 
     __atomic_store_n(&g_soc_inited, true, __ATOMIC_RELEASE);
     g_soc_suspended = false;
@@ -310,6 +467,27 @@ void nox_3ds_net_on_apt_suspend(bool suspended)
     g_soc_suspended = suspended;
 }
 
+void nox_3ds_net_pump_rx(void)
+{
+    if (!__atomic_load_n(&g_soc_inited, __ATOMIC_ACQUIRE) ||
+        g_soc_suspended ||
+        __atomic_load_n(&g_udp_rx_active_mask, __ATOMIC_RELAXED) == 0u) {
+        return;
+    }
+
+    soc_lock();
+    uint32_t mask = g_udp_rx_active_mask;
+    while (mask != 0u && !g_soc_suspended) {
+        uint32_t idx = (uint32_t)__builtin_ctz(mask);
+        mask &= (mask - 1u);
+        soc_slot_t *s = &g_soc_slots[idx];
+        if (s->in_use && s->real_fd >= 0 && s->type == SOCK_DGRAM && s->nonblocking && s->rx_active) {
+            (void)soc_pump_slot_locked(s, SOCKETS_FD_BASE + (int)idx, false, 16u);
+        }
+    }
+    soc_unlock();
+}
+
 static void sockets_init(void)
 {
     /* Deliberately no-op: socInit() is strictly lazy on Multiplayer menu entry. */
@@ -330,6 +508,7 @@ static void sockets_shutdown(void)
         g_soc_slots[i].in_use = false;
         g_soc_slots[i].real_fd = -1;
     }
+    soc_rx_pool_reset_locked();
 
     if (__atomic_load_n(&g_soc_inited, __ATOMIC_ACQUIRE)) {
         socExit();
@@ -427,6 +606,8 @@ static int sockets_socket(int domain, int type, int protocol)
     s->real_fd = rfd;
     s->type = type;
     s->nonblocking = nonblock_ok;
+    s->rx_head = -1;
+    s->rx_tail = -1;
 
     last_socket_error = 0;
     soc_unlock();
@@ -446,11 +627,13 @@ static int sockets_closesocket(int vfd)
         return -1;
     }
 
+    uint32_t slot_idx = (uint32_t)(s - g_soc_slots);
     int rfd = s->real_fd;
+    soc_slot_flush_rx_locked(s);
+    s->rx_active = false;
+    __atomic_store_n(&g_udp_rx_active_mask, g_udp_rx_active_mask & ~(1u << slot_idx), __ATOMIC_RELAXED);
     s->in_use = false;
     s->real_fd = -1;
-    s->rx_valid = false;
-    s->rx_len = 0;
     soc_unlock();
 
     int r = close(rfd);
@@ -486,8 +669,7 @@ static int sockets_bind(int vfd, const void *addr, unsigned int addrlen)
     }
     int rfd = s->real_fd;
     int stype = s->type;
-    s->rx_valid = false;
-    s->rx_len = 0;
+    soc_slot_flush_rx_locked(s);
     soc_unlock();
 
     int r = -1;
@@ -549,8 +731,14 @@ static int sockets_bind(int vfd, const void *addr, unsigned int addrlen)
     soc_lock();
     s = lookup_slot(vfd);
     uint16_t bport = ntohs(sin.sin_port);
-    if (s)
+    if (s) {
         s->bound_port = bport;
+        if (s->type == SOCK_DGRAM) {
+            uint32_t slot_idx = (uint32_t)(s - g_soc_slots);
+            s->rx_active = true;
+            __atomic_store_n(&g_udp_rx_active_mask, g_udp_rx_active_mask | (1u << slot_idx), __ATOMIC_RELAXED);
+        }
+    }
     soc_unlock();
 
     last_socket_error = 0;
@@ -680,10 +868,9 @@ static int sockets_ioctlsocket(int vfd, long cmd, unsigned long *argp)
 
         if (stype == SOCK_DGRAM) {
             /* Drain transient ICMP unreachable errors (e.g. from LAN sweep probes) and
-             * prefetch one datagram directly into s->rx_buf (zero intermediate copy)
-             * so we never depend on libctru's broken <poll.h>.
-             * rfd is strictly O_NONBLOCK, so holding soc_lock across the non-blocking
-             * recvfrom() avoids a 2 KB stack copy and extra lock round trips. */
+             * batch-prefetch datagrams up to 2,064 B (full OpenNox 2,050 B snapshot MTU)
+             * into s_udp_rx_pool so we never depend on libctru's broken <poll.h> and
+             * avoid redundant soc:u IPC syscalls across multi-packet snapshots. */
             soc_lock();
             s = lookup_slot(vfd);
             if (!s) {
@@ -693,53 +880,16 @@ static int sockets_ioctlsocket(int vfd, long cmd, unsigned long *argp)
                 *argp = 0ul;
                 return -1;
             }
-            if (s->rx_valid) {
-                uint16_t n = s->rx_len;
+            if (s->rx_head < 0)
+                (void)soc_pump_slot_locked(s, vfd, true, 16u);
+            if (s->rx_head >= 0) {
+                uint16_t n = s_udp_rx_pool[s->rx_head].len;
                 soc_unlock();
                 *argp = (unsigned long)(n > 0u ? n : 1u);
                 last_socket_error = 0;
                 return 0;
             }
-
-            ssize_t got = -1;
-            int got_err = EWOULDBLOCK;
-            int rx_flags = SOC_SAFE_RECV_FLAGS(0, nb);
-            for (int tries = 0; tries < 16; ++tries) {
-                socklen_t fl = (socklen_t)sizeof(s->rx_from);
-                memset(&s->rx_from, 0, sizeof(s->rx_from));
-                ssize_t r = recvfrom(rfd, s->rx_buf, sizeof(s->rx_buf), rx_flags,
-                                     (struct sockaddr *)&s->rx_from, &fl);
-                if (r >= 0) {
-                    got = r;
-                    break;
-                }
-                int e = (errno > 0) ? errno : -errno;
-                if (e == 0 && r < -1)
-                    e = -(int)r;
-                if (e == ECONNRESET || e == ECONNREFUSED || e == EHOSTUNREACH || e == ENETUNREACH)
-                    continue;
-                got_err = e;
-                break;
-            }
-            if (got >= 0) {
-                size_t store_n = ((size_t)got <= sizeof(s->rx_buf)) ? (size_t)got : sizeof(s->rx_buf);
-                s->rx_len = (uint16_t)store_n;
-                s->rx_valid = true;
-                soc_unlock();
-                *argp = (unsigned long)(store_n > 0u ? store_n : 1u);
-                last_socket_error = 0;
-                return 0;
-            }
             soc_unlock();
-            if (got_err != EWOULDBLOCK && got_err != EAGAIN && got_err != 0) {
-                static uint32_t s_last_rxerr_ms = 0;
-                uint32_t now_ms = nox_3ds_get_ticks_ms();
-                if (s_last_rxerr_ms == 0u || (uint32_t)(now_ms - s_last_rxerr_ms) >= 1000u) {
-                    s_last_rxerr_ms = now_ms ? now_ms : 1u;
-                    nox_3ds_net_log("[net3ds:soc] FIONREAD UDP recvfrom(vfd=%d, rfd=%d, flags=0x%x) err=%d",
-                                    vfd, rfd, rx_flags, got_err);
-                }
-            }
             *argp = 0ul;
             last_socket_error = 0;
             return 0;
@@ -806,6 +956,7 @@ static int sockets_sendto(int vfd, const void *buf, unsigned int len, int flags,
     }
     int rfd = s->real_fd;
     int stype = s->type;
+    bool was_rx_active = s->rx_active;
     soc_unlock();
 
     struct sockaddr_in dst_sin;
@@ -834,6 +985,16 @@ static int sockets_sendto(int vfd, const void *buf, unsigned int len, int flags,
         ssize_t r_lim = sendto(rfd, buf, (size_t)len, SOC_SAFE_SEND_FLAGS(flags),
                                (const struct sockaddr *)&dst_sin, (socklen_t)sizeof(dst_sin));
         if (r_dir >= 0 || r_lim >= 0) {
+            if (!was_rx_active) {
+                soc_lock();
+                soc_slot_t *s2 = lookup_slot(vfd);
+                if (s2 && s2->type == SOCK_DGRAM) {
+                    uint32_t slot_idx = (uint32_t)(s2 - g_soc_slots);
+                    s2->rx_active = true;
+                    __atomic_store_n(&g_udp_rx_active_mask, g_udp_rx_active_mask | (1u << slot_idx), __ATOMIC_RELAXED);
+                }
+                soc_unlock();
+            }
             last_socket_error = 0;
             return (int)((r_dir >= 0) ? r_dir : r_lim);
         }
@@ -861,6 +1022,16 @@ static int sockets_sendto(int vfd, const void *buf, unsigned int len, int flags,
         return -1;
     }
 
+    if (stype == SOCK_DGRAM && !was_rx_active) {
+        soc_lock();
+        soc_slot_t *s2 = lookup_slot(vfd);
+        if (s2 && s2->type == SOCK_DGRAM) {
+            uint32_t slot_idx = (uint32_t)(s2 - g_soc_slots);
+            s2->rx_active = true;
+            __atomic_store_n(&g_udp_rx_active_mask, g_udp_rx_active_mask | (1u << slot_idx), __ATOMIC_RELAXED);
+        }
+        soc_unlock();
+    }
     last_socket_error = 0;
     return (int)r;
 }
@@ -890,29 +1061,20 @@ static int sockets_recvfrom(int vfd, void *buf, unsigned int len, int flags,
     int rfd = s->real_fd;
     int stype = s->type;
     bool nb = s->nonblocking;
-    if (stype == SOCK_DGRAM && s->rx_valid) {
-        size_t copy_n = (len < (size_t)s->rx_len) ? len : (size_t)s->rx_len;
+    if (stype == SOCK_DGRAM && s->rx_head >= 0) {
+        soc_udp_rx_node_t *node = &s_udp_rx_pool[s->rx_head];
+        size_t copy_n = (len < (size_t)node->len) ? len : (size_t)node->len;
         if (copy_n > 0u)
-            memcpy(buf, s->rx_buf, copy_n);
+            memcpy(buf, node->buf, copy_n);
         if (from && fromlen && *fromlen >= sizeof(struct sockaddr_in)) {
-            struct sockaddr_in src_copy = s->rx_from;
+            struct sockaddr_in src_copy = node->from;
             src_copy.sin_family = AF_INET;
             memset(src_copy.sin_zero, 0, sizeof(src_copy.sin_zero));
             memcpy(from, &src_copy, sizeof(src_copy));
             *fromlen = (unsigned int)sizeof(struct sockaddr_in);
         }
-        if (!(flags & MSG_PEEK)) {
-            s->rx_valid = false;
-            s->rx_len = 0;
-            uint32_t now_ms = nox_3ds_get_ticks_ms();
-            if (s->rx_count_this_tick == 0u ||
-                (uint32_t)(now_ms - s->last_rx_tick_ms) >= SOC_DRAIN_WINDOW_MS) {
-                s->last_rx_tick_ms = now_ms;
-                s->rx_count_this_tick = 1u;
-            } else {
-                s->rx_count_this_tick++;
-            }
-        }
+        if (!(flags & MSG_PEEK))
+            soc_slot_pop_rx_locked(s, true);
         soc_unlock();
         last_socket_error = 0;
         return (int)copy_n;
@@ -1147,14 +1309,13 @@ static int sockets_recv(int vfd, void *buf, unsigned int len, int flags)
     }
     int rfd = s->real_fd;
     bool nb = s->nonblocking;
-    if (s->type == SOCK_DGRAM && s->rx_valid) {
-        size_t copy_n = (len < (size_t)s->rx_len) ? len : (size_t)s->rx_len;
+    if (s->type == SOCK_DGRAM && s->rx_head >= 0) {
+        soc_udp_rx_node_t *node = &s_udp_rx_pool[s->rx_head];
+        size_t copy_n = (len < (size_t)node->len) ? len : (size_t)node->len;
         if (copy_n > 0u)
-            memcpy(buf, s->rx_buf, copy_n);
-        if (!(flags & MSG_PEEK)) {
-            s->rx_valid = false;
-            s->rx_len = 0;
-        }
+            memcpy(buf, node->buf, copy_n);
+        if (!(flags & MSG_PEEK))
+            soc_slot_pop_rx_locked(s, true);
         soc_unlock();
         last_socket_error = 0;
         return (int)copy_n;

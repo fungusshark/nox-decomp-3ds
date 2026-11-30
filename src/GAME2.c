@@ -50516,7 +50516,12 @@ int __cdecl sub_48EA70__abi_raw(int a1, unsigned int a2, int a3)
         }
         if ( *(_DWORD *)&byte_5D4594[2598000] > (unsigned int)(v10 + 1) )
           *(_DWORD *)&byte_5D4594[2618900] += *(_DWORD *)&byte_5D4594[2598000] - v10;
+#ifdef __3DS__
+        if ( sub_40A5C0(1) || (unsigned int)*(_DWORD *)&byte_5D4594[2598000] > (unsigned int)v10 )
+          sub_43C650();
+#else
         sub_43C650();
+#endif
         goto LABEL_1183;
       case 0x2Bu:
         k = *(_DWORD *)&byte_5D4594[1200804];
@@ -52019,11 +52024,7 @@ LABEL_858:
             case 163:
               v340 = sub_419D40(&byte_587000[159972]);
               v252 = sub_419A70(v340);
-#ifdef __3DS__
-              v357 = 48;
-#else
               v357 = 150;
-#endif
               v253 = v252 >> 2;
               for ( i = v252 >> 2; ; v253 = i )
               {
@@ -52092,58 +52093,10 @@ LABEL_735:
       case 0x94u:
         if ( sub_43C700() )
         {
-#ifdef __3DS__
-          int32_t x0 = (int32_t)nox_read_u16((const void *)(v3 + 1));
-          int32_t y0 = (int32_t)nox_read_u16((const void *)(v3 + 3));
-          int32_t x1 = (int32_t)nox_read_u16((const void *)(v3 + 5));
-          int32_t y1 = (int32_t)nox_read_u16((const void *)(v3 + 7));
-          v241 = x1 - x0;
-          v242 = y1 - y0;
-          LODWORD(v5) = (int)nox_3ds_vsqrtf_pos((float)v241 * (float)v241 + (float)v242 * (float)v242) + 1;
-          if ( (int)v5 >= 0 )
-          {
-            uint32_t steps = ((uint32_t)v5 >> 3) + 1u;
-            if ( steps > 64u )
-              steps = 64u;
-            int32_t dx_clamped = v241 < -32767 ? -32767 : (v241 > 32767 ? 32767 : v241);
-            int32_t dy_clamped = v242 < -32767 ? -32767 : (v242 > 32767 ? 32767 : v242);
-            int32_t x_q16 = x0 << 16;
-            int32_t y_q16 = y0 << 16;
-            int32_t dx_q16 = (dx_clamped * 65536) / (int32_t)steps;
-            int32_t dy_q16 = (dy_clamped * 65536) / (int32_t)steps;
-            for ( uint32_t s = 0; s < steps; ++s )
-            {
-              v243 = x_q16 >> 16;
-              v244 = y_q16 >> 16;
-              v245 = sub_45A360(*(int *)&byte_5D4594[1200796], v243, v244);
-              v362 = v245;
-              if ( v245 )
-              {
-                v246 = (_DWORD *)(v245 + 432);
-                if ( v245 != -432 )
-                {
-                  *(_DWORD *)(v245 + 432) = v243 << 12;
-                  *(_DWORD *)(v245 + 436) = v244 << 12;
-                  v247 = sub_415FF0(0, 255, (const char *)&byte_587000[159740], 5393);
-                  *(_BYTE *)(v362 + 299) = v247;
-                  v246[2] = sub_415FF0(1, 200, (const char *)&byte_587000[159780], 5396);
-                  v246[4] = *(_DWORD *)&byte_5D4594[2598000]
-                          + sub_415FF0(20, 40, (const char *)&byte_587000[159820], 5399);
-                  v246[3] = *(_DWORD *)&byte_5D4594[2598000];
-                }
-                v248 = sub_415FF0(15, 30, (const char *)&byte_587000[159860], 5405);
-                v249 = v362;
-                *(_WORD *)(v362 + 104) = v248;
-                *(_BYTE *)(v249 + 296) = sub_415FF0(-4, 4, (const char *)&byte_587000[159900], 5406);
-                sub_45A110((_DWORD *)v249);
-              }
-              x_q16 += dx_q16;
-              y_q16 += dy_q16;
-            }
-          }
-#else
-          v241 = *(unsigned __int16 *)(v3 + 5) - *(unsigned __int16 *)(v3 + 1);
-          v242 = *(unsigned __int16 *)(v3 + 7) - *(unsigned __int16 *)(v3 + 3);
+          uint16_t x0_94 = nox_read_u16((const void *)(v3 + 1));
+          uint16_t y0_94 = nox_read_u16((const void *)(v3 + 3));
+          v241 = (int)nox_read_u16((const void *)(v3 + 5)) - (int)x0_94;
+          v242 = (int)nox_read_u16((const void *)(v3 + 7)) - (int)y0_94;
           LODWORD(v5) = sub_419B10(sqrt((double)(v241 * v241 + v242 * v242))) + 1;
           v371 = v5;
           if ( (int)v5 >= 0 )
@@ -52155,8 +52108,8 @@ LABEL_735:
             v356 = (unsigned int)(v5 + 2) >> 1;
             do
             {
-              v243 = *(unsigned __int16 *)(v3 + 1) + v363 / v371;
-              v244 = *(unsigned __int16 *)(v3 + 3) + v360 / v371;
+              v243 = (int)x0_94 + v363 / v371;
+              v244 = (int)y0_94 + v360 / v371;
               v245 = sub_45A360(*(int *)&byte_5D4594[1200796], v243, v244);
               v362 = v245;
               if ( v245 )
@@ -52188,7 +52141,6 @@ LABEL_735:
             }
             while ( !v250 );
           }
-#endif
         }
         v3 += 9;
         goto LABEL_1184;
@@ -58184,10 +58136,6 @@ int __cdecl sub_499610(int a1, int a2, int a3, int a4, int a5, int a6)
   int v7; // eax
   int v8; // esi
 
-#ifdef __3DS__
-  if ( a2 > 4 )
-    a2 = (a2 + 1) >> 1;
-#endif
   result = a2;
   if ( a2 > 0 )
   {
@@ -58273,11 +58221,7 @@ _DWORD *__cdecl sub_499880(__int16 *a1)
 
   if ( !*(_DWORD *)&byte_5D4594[1217508] )
     *(_DWORD *)&byte_5D4594[1217508] = sub_44CFC0((CHAR *)&byte_587000[162360]);
-#ifdef __3DS__
-  for ( i = 0; i < 256; i += 12 )
-#else
   for ( i = 0; i < 256; i += 6 )
-#endif
   {
     result = (_DWORD *)sub_45A360(*(int *)&byte_5D4594[1217508], *a1, a1[1]);
     v3 = result;
@@ -58589,15 +58533,9 @@ int __cdecl sub_49A150(int2 *a1, int a2, unsigned __int8 a3)
   v3 = 2400 * a3 / 255 + 200;
   result = 84215050 * a3;
   v5 = 10 * a3 / 255 + 5;
-#ifdef __3DS__
-  v8 = (60 * a3) / 255 + 6;
-  if ( v8 > 0 )
-  {
-#else
   if ( 180 * a3 / 255 + 10 > 0 )
   {
     v8 = 180 * a3 / 255 + 10;
-#endif
     do
     {
       v6 = sub_45A360(a2, a1->field_0, a1->field_4);
