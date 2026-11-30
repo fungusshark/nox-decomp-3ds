@@ -9588,7 +9588,11 @@ int __cdecl sub_551EB0(int a1, unsigned int a2, unsigned __int8 a3, int a4, int 
     return 0;
   if ( *(_DWORD *)(*(_DWORD *)&byte_5D4594[4 * a1 + 3843788] + 84) <= (unsigned int)(sub_409FA0() - 1) )
   {
+#ifdef __3DS__
+    if ( a5 > 4 && *(_BYTE *)(a4 + 4) == 32 )
+#else
     if ( a5 > 3 && *(_BYTE *)(a4 + 4) == 32 )
+#endif
     {
       *(_DWORD *)(*(_DWORD *)&byte_5D4594[4 * a2 + 3843788] + 152) = 2;
       *(_BYTE *)(*(_DWORD *)&byte_5D4594[4 * a2 + 3843788] + 156) = -1;
@@ -10050,6 +10054,10 @@ int __cdecl sub_552640(unsigned int a1, const void *a2, signed int a3, char a4)
           return -1;
         if ( a4 & 2 )
           sub_5552D0(v9, v12, 1);
+#ifdef __3DS__
+        if ( a3 >= 2 && *(const uint8_t *)a2 == 31u )
+          s_ack_dirty[v9 & 0x7F] = 0;
+#endif
       }
       ++v9;
       v11 += 4;
@@ -10201,14 +10209,22 @@ int __cdecl sub_5528B0(unsigned int a1, char a2)
                && s_ack_dirty[v6 & 0x7F]
                && *(_DWORD *)(v9 + 60) - (int)v13 >= 4 )
         {
-          v13[2] = 31;
-          v13[3] = v13[1];
-          v7 = sub_551F90(*v17, v13, 4, 0, (struct sockaddr *)(v9 + 4), 16);
-          if ( v7 != -1 )
+          if ( sub_40A5C0(1) ? (*(_DWORD *)(v9 + 152) != 1) : (sub_40A370() != 0) )
           {
-            sub_553F40(4, 1);
-            sub_554030(4, v6);
-            *(_DWORD *)(v9 + 52) = *(_DWORD *)(v9 + 56);
+            v13[2] = 31;
+            v13[3] = v13[1];
+            v7 = sub_551F90(*v17, v13, 4, 0, (struct sockaddr *)(v9 + 4), 16);
+            if ( v7 != -1 )
+            {
+              sub_553F40(4, 1);
+              sub_554030(4, v6);
+              *(_DWORD *)(v9 + 52) = *(_DWORD *)(v9 + 56);
+              s_ack_dirty[v6 & 0x7F] = 0;
+            }
+          }
+          else
+          {
+            /* Never emit standalone 0x1F before join handshake completes */
             s_ack_dirty[v6 & 0x7F] = 0;
           }
         }

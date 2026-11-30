@@ -875,11 +875,11 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
     q->clip_t   = (int16_t)clip_t;
     q->clip_r   = (int16_t)clip_r;
     q->clip_b   = (int16_t)clip_b;
-    q->probe0_x = (int16_t)p0x;
-    q->probe0_y = (int16_t)p0y;
-    q->probe1_x = (int16_t)p1x;
-    q->probe1_y = (int16_t)p1y;
     if (has_probes) {
+        q->probe0_x = (int16_t)p0x;
+        q->probe0_y = (int16_t)p0y;
+        q->probe1_x = (int16_t)p1x;
+        q->probe1_y = (int16_t)p1y;
         uint32_t h0 = probe_coord_hash(p0x, p0y);
         q->next_p0 = s_probe_head[screen][h0];
         s_probe_head[screen][h0] = (int16_t)((cnt << 1) | 0);
@@ -887,6 +887,10 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
         q->next_p1 = s_probe_head[screen][h1];
         s_probe_head[screen][h1] = (int16_t)((cnt << 1) | 1);
     } else {
+        q->probe0_x = -1;
+        q->probe0_y = -1;
+        q->probe1_x = -1;
+        q->probe1_y = -1;
         q->next_p0 = -1;
         q->next_p1 = -1;
     }
