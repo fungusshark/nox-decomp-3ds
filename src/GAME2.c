@@ -3207,7 +3207,17 @@ int __cdecl sub_451850(int a2, int a3)
   *(_DWORD *)&byte_5D4594[1045428] = a2;
   if ( a3 )
   {
+#ifdef __3DS__
+    /* Use 16 KB (0x4000) chunks to unlock sub_43EE00's >= 0x4000 zero-copy fast path */
+    if ( nox_3ds_get_state()->is_new_3ds )
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x800000, 768, 0x4000);
+    else
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x200000, 320, 0x4000);
+    if ( !*(_DWORD *)&byte_5D4594[1045424] )
+      *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x100000, 200, 0x4000);
+#else
     *(_DWORD *)&byte_5D4594[1045424] = sub_4BD340(a3, 0x100000, 200, 0x2000);
+#endif
     *(_DWORD *)&byte_5D4594[1045436] = sub_4BD280(200, 576);
   }
   if ( !*(_DWORD *)&byte_5D4594[1045424]
@@ -9595,36 +9605,119 @@ BOOL __cdecl sub_45A1D0(int a1)
 }
 
 #ifdef __3DS__
-/* L1-friendly (2 KB) direct-mapped read-through caches for sub_45A6F0/sub_45A720
- * netcode lookups. Strictly evicted on drawable unlink/free (sub_45A4E0/sub_45A4B0)
- * and cleared on pool teardown (sub_45A200); netcode 0 is never cached. */
-static _DWORD *s_drw_cache_norm[256];
-static _DWORD *s_drw_cache_ext[256];
+/* L1-resident 1,024-slot open-addressed hash table (4 KB hot working set, fitting
+ * cleanly inside Old 3DS's 16 KB L1 D-cache) for networked world drawables
+ * (sub_45A6F0/sub_45A720), backed by a cold overflow array if a custom map ever
+ * exceeds 768 simultaneous networked drawables. Never walks netcode==0 FX particles. */
+#define NOX_DRW_HT_CAP      1024u
+#define NOX_DRW_HT_MASK     (NOX_DRW_HT_CAP - 1u)
+#define NOX_DRW_HT_MAX_LOAD 768u
+#define NOX_DRW_OVF_CAP     4300u
+static _DWORD  *s_net_drw_ht[NOX_DRW_HT_CAP];
+static uint32_t s_net_drw_ht_cnt = 0;
+static _DWORD  *s_net_drw_ovf[NOX_DRW_OVF_CAP];
+static uint32_t s_net_drw_ovf_cnt = 0;
 
-static inline unsigned int nox_drw_cache_idx(int netcode)
+static inline uint32_t nox_drw_ht_hash(int nc)
 {
-  unsigned int u = (unsigned int)netcode;
-  return (u ^ (u >> 8)) & 0xFFu;
+  return ((uint32_t)nc * 2654435761u) >> 22;
 }
 
 static inline void nox_drw_cache_clear(void)
 {
-  memset(s_drw_cache_norm, 0, sizeof(s_drw_cache_norm));
-  memset(s_drw_cache_ext, 0, sizeof(s_drw_cache_ext));
+  memset(s_net_drw_ht, 0, sizeof(s_net_drw_ht));
+  s_net_drw_ht_cnt = 0;
+  s_net_drw_ovf_cnt = 0;
+}
+
+static inline void nox_drw_ht_put_primary(_DWORD *drw)
+{
+  uint32_t idx = nox_drw_ht_hash((int)drw[32]);
+  for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
+  {
+    if ( !s_net_drw_ht[idx] )
+    {
+      s_net_drw_ht[idx] = drw;
+      ++s_net_drw_ht_cnt;
+      return;
+    }
+    idx = (idx + 1u) & NOX_DRW_HT_MASK;
+  }
+}
+
+void nox_3ds_drw_net_insert(_DWORD *drw)
+{
+  if ( !drw || !drw[32] )
+    return;
+  uint32_t idx = nox_drw_ht_hash((int)drw[32]);
+  for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
+  {
+    _DWORD *cur = s_net_drw_ht[idx];
+    if ( cur == drw )
+      return;
+    if ( !cur )
+    {
+      if ( s_net_drw_ht_cnt < NOX_DRW_HT_MAX_LOAD )
+      {
+        s_net_drw_ht[idx] = drw;
+        ++s_net_drw_ht_cnt;
+        return;
+      }
+      break;
+    }
+    idx = (idx + 1u) & NOX_DRW_HT_MASK;
+  }
+  for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+  {
+    if ( s_net_drw_ovf[k] == drw )
+      return;
+  }
+  if ( s_net_drw_ovf_cnt < NOX_DRW_OVF_CAP )
+    s_net_drw_ovf[s_net_drw_ovf_cnt++] = drw;
 }
 
 static inline void nox_drw_cache_evict(_DWORD *drw)
 {
-  if ( !drw )
+  if ( !drw || !drw[32] )
     return;
-  int nc = (int)drw[32];
-  if ( nc )
+  uint32_t i = nox_drw_ht_hash((int)drw[32]);
+  for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
   {
-    unsigned int idx = nox_drw_cache_idx(nc);
-    if ( s_drw_cache_norm[idx] == drw )
-      s_drw_cache_norm[idx] = 0;
-    if ( s_drw_cache_ext[idx] == drw )
-      s_drw_cache_ext[idx] = 0;
+    _DWORD *cur = s_net_drw_ht[i];
+    if ( !cur )
+      break;
+    if ( cur == drw )
+    {
+      uint32_t j = i;
+      for ( uint32_t shift_step = 1; shift_step < NOX_DRW_HT_CAP; ++shift_step )
+      {
+        j = (j + 1u) & NOX_DRW_HT_MASK;
+        _DWORD *cand = s_net_drw_ht[j];
+        if ( !cand )
+          break;
+        uint32_t k = nox_drw_ht_hash((int)cand[32]);
+        /* Move cand back to i if k does NOT cyclically lie in (i, j] */
+        if ( ((j - k) & NOX_DRW_HT_MASK) >= ((j - i) & NOX_DRW_HT_MASK) )
+        {
+          s_net_drw_ht[i] = cand;
+          i = j;
+        }
+      }
+      s_net_drw_ht[i] = NULL;
+      --s_net_drw_ht_cnt;
+      if ( s_net_drw_ovf_cnt > 0 )
+        nox_drw_ht_put_primary(s_net_drw_ovf[--s_net_drw_ovf_cnt]);
+      return;
+    }
+    i = (i + 1u) & NOX_DRW_HT_MASK;
+  }
+  for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+  {
+    if ( s_net_drw_ovf[k] == drw )
+    {
+      s_net_drw_ovf[k] = s_net_drw_ovf[--s_net_drw_ovf_cnt];
+      return;
+    }
   }
 }
 #endif
@@ -9896,18 +9989,26 @@ _DWORD *__cdecl sub_45A6F0(int a1)
 #ifdef __3DS__
   if ( a1 )
   {
-    unsigned int idx = nox_drw_cache_idx(a1);
-    _DWORD *cached = s_drw_cache_norm[idx];
-    if ( cached && !(cached[28] & 0x20400000) && (int)cached[32] == a1 )
-      return cached;
-    while ( result[28] & 0x20400000 || (int)result[32] != a1 )
+    uint32_t idx = nox_drw_ht_hash(a1);
+    for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
     {
-      result = (_DWORD *)result[92];
-      if ( !result )
-        return 0;
+      _DWORD *cand = s_net_drw_ht[idx];
+      if ( !cand )
+        break;
+      if ( (int)cand[32] == a1 && !(cand[28] & 0x20400000) )
+        return cand;
+      idx = (idx + 1u) & NOX_DRW_HT_MASK;
     }
-    s_drw_cache_norm[idx] = result;
-    return result;
+    if ( __builtin_expect(s_net_drw_ovf_cnt != 0, 0) )
+    {
+      for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+      {
+        _DWORD *cand = s_net_drw_ovf[k];
+        if ( (int)cand[32] == a1 && !(cand[28] & 0x20400000) )
+          return cand;
+      }
+    }
+    return 0;
   }
 #endif
   while ( result[28] & 0x20400000 || result[32] != a1 )
@@ -9930,18 +10031,26 @@ _DWORD *__cdecl sub_45A720(int a1)
 #ifdef __3DS__
   if ( a1 )
   {
-    unsigned int idx = nox_drw_cache_idx(a1);
-    _DWORD *cached = s_drw_cache_ext[idx];
-    if ( cached && (cached[28] & 0x20400000) && (int)cached[32] == a1 )
-      return cached;
-    while ( !(result[28] & 0x20400000) || (int)result[32] != a1 )
+    uint32_t idx = nox_drw_ht_hash(a1);
+    for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
     {
-      result = (_DWORD *)result[92];
-      if ( !result )
-        return 0;
+      _DWORD *cand = s_net_drw_ht[idx];
+      if ( !cand )
+        break;
+      if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
+        return cand;
+      idx = (idx + 1u) & NOX_DRW_HT_MASK;
     }
-    s_drw_cache_ext[idx] = result;
-    return result;
+    if ( __builtin_expect(s_net_drw_ovf_cnt != 0, 0) )
+    {
+      for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
+      {
+        _DWORD *cand = s_net_drw_ovf[k];
+        if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
+          return cand;
+      }
+    }
+    return 0;
   }
 #endif
   while ( !(result[28] & 0x20400000) || result[32] != a1 )
@@ -41108,9 +41217,9 @@ char __cdecl sub_482910(int a1, int a2)
   *(_DWORD *)(v22 + 28) = *(_DWORD *)(a1 + 425);
   *(_DWORD *)(v22 + 32) = *(_DWORD *)(a1 + 429);
   *(_DWORD *)(v22 + 36) = *(_DWORD *)(a1 + 433);
-  *(_DWORD *)(v22 + 40) = *(_DWORD *)(a1 + 437);
+  nox_write_u32((void *)(v22 + 40), nox_read_u32((const void *)(a1 + 437)));
   v23 = v2 + v22;
-  *(_WORD *)(v23 + 2) = *(_WORD *)(a1 + 441);
+  nox_write_u16((void *)(v23 + 2), nox_read_u16((const void *)(a1 + 441)));
   *(_DWORD *)(v23 + 4) = *(_DWORD *)(a1 + 443);
   *(_DWORD *)(v23 + 8) = *(_DWORD *)(a1 + 447);
   *(_DWORD *)(v23 + 12) = *(_DWORD *)(a1 + 451);
@@ -44600,7 +44709,7 @@ char *__cdecl sub_4866F0(const char *a1, const char *a2)
   *((_DWORD *)v2 + 67) = v10;
 #ifdef __3DS__
   if ( v10 )
-    setvbuf(v10, NULL, _IOFBF, 65536);
+    setvbuf(v10, NULL, _IOFBF, 16384);
 #endif
   if ( !v10 || sub_40ADD0(v17, 0xCu, 1u, v6) != 1 )
     goto LABEL_27;
@@ -48838,28 +48947,70 @@ int __cdecl sub_48D560(unsigned __int16 a1)
   return 1;
 }
 
+#ifdef __3DS__
+#define NOX_CC_POOL_SLOTS 64u
+#define NOX_CC_SLOT_BYTES 296u
+static uint8_t s_cc_pool[NOX_CC_POOL_SLOTS][NOX_CC_SLOT_BYTES] __attribute__((aligned(8)));
+static uint64_t s_cc_pool_used = 0;
+
+static inline void *nox_cc_alloc(size_t sz)
+{
+  if ( s_cc_pool_used != ~0ULL && sz <= NOX_CC_SLOT_BYTES )
+  {
+    uint32_t slot = (uint32_t)__builtin_ctzll(~s_cc_pool_used);
+    s_cc_pool_used |= (1ULL << slot);
+    memset(s_cc_pool[slot], 0, 32u);
+    return s_cc_pool[slot];
+  }
+  return calloc(sz, 1u);
+}
+
+static inline void nox_cc_free(void *p)
+{
+  uintptr_t off = (uintptr_t)p - (uintptr_t)s_cc_pool;
+  if ( off < sizeof(s_cc_pool) )
+  {
+    uint32_t slot = (uint32_t)(off / NOX_CC_SLOT_BYTES);
+    s_cc_pool_used &= ~(1ULL << slot);
+    return;
+  }
+  free(p);
+}
+#endif
+
 //----- (0048D5A0) --------------------------------------------------------
 _DWORD *__cdecl sub_48D5A0(int a1)
 {
   _DWORD *result; // eax
   _DWORD *v2; // ebx
+  uint16_t seq = nox_read_u16((const void *)(a1 + 1));
+  uint16_t expected = *(unsigned __int16 *)&byte_5D4594[1197360];
 
-  result = (_DWORD *)sub_48D4F0(*(unsigned __int16 *)&byte_5D4594[1197360], *(_WORD *)(a1 + 1));
+  result = (_DWORD *)sub_48D4F0(expected, seq);
   if ( !result )
   {
-    result = (_DWORD *)sub_48D560(*(_WORD *)(a1 + 1));
+    result = (_DWORD *)sub_48D560(seq);
     if ( !result )
     {
-      result = calloc(*(unsigned __int8 *)(a1 + 3) + 32, 1u);
+      uint8_t len = *(unsigned __int8 *)(a1 + 3);
+#ifdef __3DS__
+      result = (_DWORD *)nox_cc_alloc((size_t)len + 32u);
+#else
+      result = calloc(len + 32, 1u);
+#endif
       v2 = result;
       if ( result )
       {
         sub_425770(result);
-        v2[2] = *(unsigned __int16 *)(a1 + 1);
-        *((_WORD *)v2 + 12) = *(unsigned __int8 *)(a1 + 3);
+        v2[2] = seq;
+        *((_WORD *)v2 + 12) = len;
+#ifdef __3DS__
+        *((_QWORD *)v2 + 2) = (expected == seq) ? 0ULL : (uint64_t)sub_416BB0();
+#else
         *((_QWORD *)v2 + 2) = sub_416BB0();
-        qmemcpy(v2 + 8, (const void *)(a1 + 4), *(unsigned __int8 *)(a1 + 3));
-        if ( *(_WORD *)&byte_5D4594[1197360] == *(_WORD *)(a1 + 1) )
+#endif
+        qmemcpy(v2 + 8, (const void *)(a1 + 4), len);
+        if ( expected == seq )
           *(_DWORD *)&byte_5D4594[1197352] = v2;
         result = (_DWORD *)sub_425790((int *)&byte_5D4594[1197340], v2);
       }
@@ -48908,7 +49059,11 @@ int sub_48D660()
       sub_48EA70(31, (unsigned int)(v1 + 8), *((unsigned __int16 *)v1 + 12));
       ++*(_WORD *)&byte_5D4594[1197360];
       sub_425920((_DWORD **)v1);
+#ifdef __3DS__
+      nox_cc_free(v1);
+#else
       free(v1);
+#endif
       v1 = v2;
     }
     while ( v2 );
@@ -48924,6 +49079,9 @@ int sub_48D740()
   int result; // eax
 
   sub_425760(&byte_5D4594[1197340]);
+#ifdef __3DS__
+  s_cc_pool_used = 0;
+#endif
   result = 0;
   *(_DWORD *)&byte_5D4594[1197352] = 0;
   *(_DWORD *)&byte_5D4594[1197356] = 0;
@@ -48945,12 +49103,21 @@ _DWORD *sub_48D760()
     {
       v1 = sub_4258A0(v0);
       sub_425920((_DWORD **)v0);
+#ifdef __3DS__
+      nox_cc_free(v0);
+#else
       free(v0);
+#endif
       v0 = v1;
     }
     while ( v1 );
   }
   result = sub_425760(&byte_5D4594[1197340]);
+#ifdef __3DS__
+  s_cc_pool_used = 0;
+  *(_DWORD *)&byte_5D4594[1197352] = 0;
+  *(_DWORD *)&byte_5D4594[1197356] = 0;
+#endif
   *(_WORD *)&byte_5D4594[1197360] = 0;
   return result;
 }
@@ -49842,6 +50009,9 @@ _DWORD *__cdecl sub_48E970(int a1, unsigned int a2, int a3, int a4)
       return 0;
     }
     *(_DWORD *)(v8 + 128) = v5;
+#ifdef __3DS__
+    nox_3ds_drw_net_insert((_DWORD *)v8);
+#endif
     if ( a1 == *(_DWORD *)&byte_5D4594[1200836]
       || a1 == *(_DWORD *)&byte_5D4594[1200840]
       || *(_DWORD *)(v8 + 112) & 0x10000000 )
@@ -50346,7 +50516,12 @@ int __cdecl sub_48EA70__abi_raw(int a1, unsigned int a2, int a3)
         }
         if ( *(_DWORD *)&byte_5D4594[2598000] > (unsigned int)(v10 + 1) )
           *(_DWORD *)&byte_5D4594[2618900] += *(_DWORD *)&byte_5D4594[2598000] - v10;
+#ifdef __3DS__
+        if ( sub_40A5C0(1) || (unsigned int)*(_DWORD *)&byte_5D4594[2598000] > (unsigned int)v10 )
+          sub_43C650();
+#else
         sub_43C650();
+#endif
         goto LABEL_1183;
       case 0x2Bu:
         k = *(_DWORD *)&byte_5D4594[1200804];
@@ -51918,8 +52093,10 @@ LABEL_735:
       case 0x94u:
         if ( sub_43C700() )
         {
-          v241 = *(unsigned __int16 *)(v3 + 5) - *(unsigned __int16 *)(v3 + 1);
-          v242 = *(unsigned __int16 *)(v3 + 7) - *(unsigned __int16 *)(v3 + 3);
+          uint16_t x0_94 = nox_read_u16((const void *)(v3 + 1));
+          uint16_t y0_94 = nox_read_u16((const void *)(v3 + 3));
+          v241 = (int)nox_read_u16((const void *)(v3 + 5)) - (int)x0_94;
+          v242 = (int)nox_read_u16((const void *)(v3 + 7)) - (int)y0_94;
           LODWORD(v5) = sub_419B10(sqrt((double)(v241 * v241 + v242 * v242))) + 1;
           v371 = v5;
           if ( (int)v5 >= 0 )
@@ -51931,8 +52108,8 @@ LABEL_735:
             v356 = (unsigned int)(v5 + 2) >> 1;
             do
             {
-              v243 = *(unsigned __int16 *)(v3 + 1) + v363 / v371;
-              v244 = *(unsigned __int16 *)(v3 + 3) + v360 / v371;
+              v243 = (int)x0_94 + v363 / v371;
+              v244 = (int)y0_94 + v360 / v371;
               v245 = sub_45A360(*(int *)&byte_5D4594[1200796], v243, v244);
               v362 = v245;
               if ( v245 )
@@ -53564,13 +53741,17 @@ LABEL_1119:
             {
               v301 = sub_45A360(
                        *(int *)&byte_5D4594[1200904],
-                       *(unsigned __int16 *)(v3 + 6),
-                       *(unsigned __int16 *)(v3 + 8));
-              *(_BYTE *)(v301 + 432) = 0;
-              *(_DWORD *)(v301 + 437) = *(_DWORD *)(v3 + 2);
-              *(_DWORD *)(v301 + 441) = *(_DWORD *)(v3 + 6);
-              *(_DWORD *)(v301 + 433) = *(unsigned __int16 *)(v3 + 10);
-              sub_49B950((_DWORD *)v301, *(unsigned __int16 *)(v3 + 10));
+                       nox_read_u16((const void *)(v3 + 6)),
+                       nox_read_u16((const void *)(v3 + 8)));
+              if ( v301 )
+              {
+                uint16_t dur = nox_read_u16((const void *)(v3 + 10));
+                *(_BYTE *)(v301 + 432) = 0;
+                nox_write_u32((void *)(v301 + 437), nox_read_u32((const void *)(v3 + 2)));
+                nox_write_u32((void *)(v301 + 441), nox_read_u32((const void *)(v3 + 6)));
+                nox_write_u32((void *)(v301 + 433), dur);
+                sub_49B950((_DWORD *)v301, dur);
+              }
             }
             goto LABEL_1130;
           case 0x11u:
@@ -58393,6 +58574,16 @@ int sub_49A2C0()
   return result;
 }
 
+#ifdef __3DS__
+static uint16_t s_npc_slot[256][2];
+
+static inline uint32_t nox_npc_slot_idx(int nc)
+{
+  uint32_t u = (uint32_t)nc;
+  return (u ^ (u >> 8)) & 255u;
+}
+#endif
+
 //----- (0049A300) --------------------------------------------------------
 unsigned __int8 *__cdecl sub_49A300(int a1)
 {
@@ -58400,6 +58591,10 @@ unsigned __int8 *__cdecl sub_49A300(int a1)
   unsigned __int8 *v2; // eax
   unsigned __int8 *v4; // esi
 
+#ifdef __3DS__
+  if ( !npc_array )
+    return 0;
+#endif
   v1 = 0;
   v2 = npc_array;
   while ( *v2 )
@@ -58410,6 +58605,17 @@ unsigned __int8 *__cdecl sub_49A300(int a1)
       return 0;
   }
   sub_49A380(v2, a1);
+#ifdef __3DS__
+  if ( a1 )
+  {
+    uint32_t idx = nox_npc_slot_idx(a1);
+    if ( s_npc_slot[idx][0] != (uint16_t)v1 )
+    {
+      s_npc_slot[idx][1] = s_npc_slot[idx][0];
+      s_npc_slot[idx][0] = (uint16_t)v1;
+    }
+  }
+#endif
   return v2;
 }
 
@@ -58419,6 +58625,44 @@ char *__cdecl sub_49A340(int a1)
   int v1; // ecx
   unsigned __int8 *v2; // eax
 
+#ifdef __3DS__
+  if ( !npc_array )
+    return 0;
+  if ( a1 )
+  {
+    uint32_t idx = nox_npc_slot_idx(a1);
+    uint32_t s0 = s_npc_slot[idx][0];
+    if ( s0 < 1024u )
+    {
+      unsigned __int8 *cand = npc_array + 1316u * s0;
+      if ( *cand == 1 && *((_DWORD *)cand + 1) == a1 )
+        return (char *)cand;
+    }
+    uint32_t s1 = s_npc_slot[idx][1];
+    if ( s1 < 1024u )
+    {
+      unsigned __int8 *cand = npc_array + 1316u * s1;
+      if ( *cand == 1 && *((_DWORD *)cand + 1) == a1 )
+      {
+        s_npc_slot[idx][1] = (uint16_t)s0;
+        s_npc_slot[idx][0] = (uint16_t)s1;
+        return (char *)cand;
+      }
+    }
+    v1 = 0;
+    v2 = npc_array;
+    while ( *((_DWORD *)v2 + 1) != a1 || *v2 != 1 )
+    {
+      v2 += 1316;
+      ++v1;
+      if ( v1 >= 1024 )
+        return 0;
+    }
+    s_npc_slot[idx][1] = (uint16_t)s0;
+    s_npc_slot[idx][0] = (uint16_t)v1;
+    return (char *)v2;
+  }
+#endif
   v1 = 0;
   v2 = npc_array;
   while ( *((_DWORD *)v2 + 1) != a1 || *v2 != 1 )
@@ -60068,8 +60312,8 @@ LABEL_17:
         if ( result )
         {
           *(_BYTE *)(result + 432) = 0;
-          *(_DWORD *)(result + 437) = *(_DWORD *)v3;
-          *(_DWORD *)(result + 441) = *((_DWORD *)v3 + 1);
+          nox_write_u32((void *)(result + 437), nox_read_u32((const void *)v3));
+          nox_write_u32((void *)(result + 441), nox_read_u32((const void *)((const char *)v3 + 4)));
           v11 = *(_DWORD *)&byte_5D4594[1304308];
           *(_DWORD *)&byte_5D4594[4 * *(_DWORD *)&byte_5D4594[1304308] + 1303540] = result;
           *(_DWORD *)&byte_5D4594[1304308] = v11 + 1;
@@ -60118,13 +60362,15 @@ _DWORD *__cdecl sub_49C160(int a1)
       *(_DWORD *)&byte_5D4594[1304392] = sub_44CFC0((CHAR *)&byte_587000[164488]);
       *(_DWORD *)&byte_5D4594[1304396] = sub_44CFC0((CHAR *)&byte_587000[164500]);
     }
-    v2 = sub_578B30(*(_WORD *)(a1 + 3));
+    uint16_t src_id = nox_read_u16((const void *)(a1 + 3));
+    uint16_t dst_id = nox_read_u16((const void *)(a1 + 5));
+    v2 = sub_578B30((__int16)src_id);
     v3 = v2;
-    v4 = sub_578B30(*(_WORD *)(a1 + 5));
+    v4 = sub_578B30((__int16)dst_id);
     v5 = v4;
-    v6 = sub_578B70(*(unsigned __int16 *)(a1 + 3)) ? sub_45A720(v3) : sub_45A6F0(v3);
+    v6 = sub_578B70(src_id) ? sub_45A720(v3) : sub_45A6F0(v3);
     v7 = v6;
-    result = sub_578B70(*(unsigned __int16 *)(a1 + 5)) ? sub_45A720(v5) : sub_45A6F0(v5);
+    result = sub_578B70(dst_id) ? sub_45A720(v5) : sub_45A6F0(v5);
     if ( v7 && result )
     {
       v8 = v7[3];
@@ -60162,10 +60408,10 @@ LABEL_21:
           if ( !result )
             return result;
           *((_BYTE *)result + 432) = 1;
-          *(_DWORD *)((char *)result + 437) = *(unsigned __int16 *)(a1 + 3);
-          *(_DWORD *)((char *)result + 441) = *(unsigned __int16 *)(a1 + 5);
+          nox_write_u32((char *)result + 437, src_id);
+          nox_write_u32((char *)result + 441, dst_id);
           v13 = 0;
-          *(_DWORD *)((char *)result + 433) = *(unsigned __int8 *)(a1 + 2);
+          nox_write_u32((char *)result + 433, *(unsigned __int8 *)(a1 + 2));
           v14 = &byte_5D4594[1303924];
           break;
         default:
@@ -60200,8 +60446,8 @@ int __cdecl sub_49C450(int a1)
     result = *v2;
     if ( *v2 )
     {
-      if ( *(unsigned __int16 *)(a1 + 3) == *(_DWORD *)(result + 437)
-        && *(unsigned __int16 *)(a1 + 5) == *(_DWORD *)(result + 441) )
+      if ( nox_read_u16((const void *)(a1 + 3)) == nox_read_u32((const void *)(result + 437))
+        && nox_read_u16((const void *)(a1 + 5)) == nox_read_u32((const void *)(result + 441)) )
       {
         break;
       }

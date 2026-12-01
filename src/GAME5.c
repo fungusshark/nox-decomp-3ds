@@ -9588,7 +9588,11 @@ int __cdecl sub_551EB0(int a1, unsigned int a2, unsigned __int8 a3, int a4, int 
     return 0;
   if ( *(_DWORD *)(*(_DWORD *)&byte_5D4594[4 * a1 + 3843788] + 84) <= (unsigned int)(sub_409FA0() - 1) )
   {
+#ifdef __3DS__
+    if ( a5 > 4 && *(_BYTE *)(a4 + 4) == 32 )
+#else
     if ( a5 > 3 && *(_BYTE *)(a4 + 4) == 32 )
+#endif
     {
       *(_DWORD *)(*(_DWORD *)&byte_5D4594[4 * a2 + 3843788] + 152) = 2;
       *(_BYTE *)(*(_DWORD *)&byte_5D4594[4 * a2 + 3843788] + 156) = -1;
@@ -9661,6 +9665,10 @@ int __cdecl sub_552020(SOCKET s, char *buf, int len, int flags, struct sockaddr 
   return result;
 }
 
+#ifdef __3DS__
+static uint8_t s_ack_dirty[128];
+#endif
+
 //----- (005520B0) --------------------------------------------------------
 int __cdecl sub_5520B0(int a1, int a2)
 {
@@ -9672,6 +9680,9 @@ int __cdecl sub_5520B0(int a1, int a2)
     return -14;
   *(_DWORD *)&byte_5D4594[3844300] = 0;
   memset(&byte_5D4594[3843788], 0, 0x200u);
+#ifdef __3DS__
+  memset(s_ack_dirty, 0, sizeof(s_ack_dirty));
+#endif
   memset(&byte_5D4594[2500084], 0, 0x2200u);
   *(_DWORD *)&byte_5D4594[2512884] = a2;
   *(_DWORD *)&byte_5D4594[3844300] = sub_413FE0((const char *)&byte_587000[292976], a2, a1);
@@ -9860,7 +9871,11 @@ int sub_552460()
   unsigned __int8 *v1; // edi
 
   *(_DWORD *)&byte_5D4594[2495920] = timeGetTime();
+#ifdef __3DS__
+  if ( *(_DWORD *)&byte_5D4594[2495920] - *(_DWORD *)&byte_5D4594[2512888] <= 100 )
+#else
   if ( *(_DWORD *)&byte_5D4594[2495920] - *(_DWORD *)&byte_5D4594[2512888] <= 1000 )
+#endif
     return 0;
   v0 = 0;
   v1 = &byte_5D4594[3843788];
@@ -10039,6 +10054,10 @@ int __cdecl sub_552640(unsigned int a1, const void *a2, signed int a3, char a4)
           return -1;
         if ( a4 & 2 )
           sub_5552D0(v9, v12, 1);
+#ifdef __3DS__
+        if ( a3 >= 2 && *(const uint8_t *)a2 == 31u )
+          s_ack_dirty[v9 & 0x7F] = 0;
+#endif
       }
       ++v9;
       v11 += 4;
@@ -10084,6 +10103,10 @@ LABEL_32:
   v16 = sub_551F90(*(_DWORD *)v13, *(char **)(v13 + 52), v10 + 2, 0, (struct sockaddr *)(v13 + 4), 16);
   if ( v16 == -1 )
     return -1;
+#ifdef __3DS__
+  if ( !(**(uint8_t **)(v13 + 48) & 0x80u) )
+    s_ack_dirty[v19 & 0x7F] = 0;
+#endif
   sub_553F40(v10 + 2, 1);
   sub_554030(v10 + 2, v19);
   ReleaseMutex(*(HANDLE *)(v13 + 128));
@@ -10171,10 +10194,41 @@ int __cdecl sub_5528B0(unsigned int a1, char a2)
           v7 = sub_551F90(*v17, v13, v14, 0, (struct sockaddr *)(v9 + 4), 16);
           if ( v7 == -1 )
             return -1;
+#ifdef __3DS__
+          if ( !((uint8_t)v13[0] & 0x80u) )
+            s_ack_dirty[v6 & 0x7F] = 0;
+#endif
           sub_553F40(v14, 1);
           sub_554030(v14, v6);
           *(_DWORD *)(v9 + 52) = *(_DWORD *)(v9 + 56);
         }
+#ifdef __3DS__
+        else if ( v14 == 2
+               && !((uint8_t)v13[0] & 0x80u)
+               && (uint8_t)v13[0] != 0xFFu
+               && s_ack_dirty[v6 & 0x7F]
+               && *(_DWORD *)(v9 + 60) - (int)v13 >= 4 )
+        {
+          if ( sub_40A5C0(1) ? (*(_DWORD *)(v9 + 152) != 1) : (sub_40A370() != 0) )
+          {
+            v13[2] = 31;
+            v13[3] = v13[1];
+            v7 = sub_551F90(*v17, v13, 4, 0, (struct sockaddr *)(v9 + 4), 16);
+            if ( v7 != -1 )
+            {
+              sub_553F40(4, 1);
+              sub_554030(4, v6);
+              *(_DWORD *)(v9 + 52) = *(_DWORD *)(v9 + 56);
+              s_ack_dirty[v6 & 0x7F] = 0;
+            }
+          }
+          else
+          {
+            /* Never emit standalone 0x1F before join handshake completes */
+            s_ack_dirty[v6 & 0x7F] = 0;
+          }
+        }
+#endif
         if ( !ReleaseMutex(*(HANDLE *)(v9 + 128)) )
           ReleaseMutex(*(HANDLE *)(v9 + 128));
       }
@@ -10339,10 +10393,19 @@ LABEL_10:
           /* FIX: treat expected sequence as unsigned to avoid signed-char compare bugs */
           v17 = *(_BYTE *)(v16 + 1);
           if ( (unsigned __int8)v17 != v9 )
+          {
+#ifdef __3DS__
+            if ( (uint8_t)((uint8_t)v17 - (uint8_t)v9 - 1u) < 64u )
+              s_ack_dirty[v8 & 0x7F] = 1;
+#endif
             goto LABEL_48;
+          }
 
           v18 = v31;
           *(_BYTE *)(v16 + 1) = (unsigned __int8)((unsigned __int8)v17 + 1);
+#ifdef __3DS__
+          s_ack_dirty[v8 & 0x7F] = 1;
+#endif
 
           if ( sub_551EB0(a1, v8, v18, *(_DWORD *)(v2 + 40), *(_DWORD *)(v2 + 36) - *(_DWORD *)(v2 + 40)) == 1 )
             goto LABEL_48;
@@ -10784,6 +10847,9 @@ LABEL_108:
             *(_DWORD *)&v77[20] = v60;
             v61 = sub_553000((size_t *)v77);
             *(_DWORD *)&byte_5D4594[4 * v6 + 3843788] = v61;
+#ifdef __3DS__
+            s_ack_dirty[v6 & 0x7F] = 0;
+#endif
             if ( v61 )
             {
               ++*(_DWORD *)(v7 + 84);
@@ -11022,7 +11088,9 @@ LABEL_113:
           v15 = *(_BYTE *)(v8 + 113);
           ++v9;
           LOBYTE(a4) = v14;
+#ifndef __3DS__
           printf("foo 0x%x 0x%x\n", v14, v15);
+#endif
           if ( v14 != v15 )
           {
             sub_5551F0(v6, a4, 1);
@@ -11773,6 +11841,9 @@ int __cdecl sub_554380(size_t *a1)
   v4 = (SOCKET *)sub_553000(a1);
   v5 = v4;
   *(_DWORD *)&byte_5D4594[4 * v2 + 3843788] = v4;
+#ifdef __3DS__
+  s_ack_dirty[v2 & 0x7F] = 0;
+#endif
   if ( !v4 )
     return -1;
   *(_BYTE *)v4[12] = v2;
@@ -11873,6 +11944,9 @@ int __cdecl sub_5545B0(unsigned int a1)
     {
       sub_5531C0(v3);
       *(_DWORD *)&byte_5D4594[4 * v1 + 3843788] = 0;
+#ifdef __3DS__
+      s_ack_dirty[v1 & 0x7F] = 0;
+#endif
       return 0;
     }
   }
@@ -11892,6 +11966,9 @@ int __cdecl sub_5545B0(unsigned int a1)
         sub_555360(v1, 0, 2);
         sub_5531C0(*v7);
         *v7 = 0;
+#ifdef __3DS__
+        s_ack_dirty[v5 & 0x7F] = 0;
+#endif
       }
     }
     ++v5;
@@ -11920,6 +11997,9 @@ int __cdecl sub_5546A0(unsigned int a1)
 #endif
     sub_5531C0(*(LPVOID *)&byte_5D4594[4 * a1 + 3843788]);
     *(_DWORD *)&byte_5D4594[4 * a1 + 3843788] = 0;
+#ifdef __3DS__
+    s_ack_dirty[a1 & 0x7F] = 0;
+#endif
     WSACleanup();
   }
   return 0;
@@ -11950,6 +12030,9 @@ int __cdecl sub_5546F0(size_t *a1)
     return -8;
   v4 = sub_553000(a1);
   *(_DWORD *)&byte_5D4594[4 * v2 + 3843788] = v4;
+#ifdef __3DS__
+  s_ack_dirty[v2 & 0x7F] = 0;
+#endif
   if ( v4 )
     result = v2;
   else
@@ -12030,7 +12113,9 @@ int __cdecl sub_554760(int a1, char *cp, int hostshort, int a4, int a5)
   v11 = sub_552640(a1, &v12, 1, 3);
   if ( sub_5525B0(a1, v11, 60, 6) )
     return -23;
+#ifndef __3DS__
   printf("bar %d\n", *(_DWORD *)&byte_5D4594[3844304]);
+#endif
   if ( *(_DWORD *)&byte_5D4594[3844304] && (int)v5[5] >= 0 )
   {
     memset(&byte_5D4594[2512892], 0, 0x400u);
@@ -12075,6 +12160,9 @@ int __cdecl sub_554A50(unsigned int a1)
     closesocket(*v2);
     sub_5531C0(*(LPVOID *)&byte_5D4594[4 * a1 + 3843788]);
     *(_DWORD *)&byte_5D4594[4 * a1 + 3843788] = 0;
+#ifdef __3DS__
+    s_ack_dirty[a1 & 0x7F] = 0;
+#endif
     WSACleanup();
   }
   return 0;
@@ -12751,7 +12839,12 @@ int __cdecl sub_5552D0(unsigned int a1, char a2, int a3)
 LABEL_10:
       v6 = i[4];
       i[3] = 0;
+#ifdef __3DS__
+      /* 650 ms RTO: avoids spurious 2.4 GHz Wi-Fi retransmits on ~200 ms WAN OpenNox servers */
+      i[1] = *(_DWORD *)&byte_5D4594[2495920] + 650;
+#else
       i[1] = *(_DWORD *)&byte_5D4594[2495920] + 2000;
+#endif
       if ( sub_551F90(*(_DWORD *)v3, (char *)i + 20, v6, 0, (struct sockaddr *)(v3 + 4), 16) == -1 )
         return 0;
       continue;
@@ -14029,6 +14122,41 @@ int __cdecl sub_56FD50(int a1, int a2, int a3)
 //----- (0056FDD0) --------------------------------------------------------
 _BYTE *__cdecl sub_56FDD0(char a1, _BYTE *a2, int a3)
 {
+#ifdef __3DS__
+  if ( !a2 || a3 <= 0 )
+    return a2;
+  uint8_t k1 = (uint8_t)a1;
+  uint32_t k4 = (uint32_t)k1 * 0x01010101u;
+  uint8_t *p = (uint8_t *)a2;
+  size_t n = (size_t)a3;
+  while ( n > 0 && ((uintptr_t)p & 3u) != 0 )
+  {
+    *p++ ^= k1;
+    --n;
+  }
+  uint32_t *wp = (uint32_t *)(void *)p;
+  while ( n >= 16u )
+  {
+    wp[0] ^= k4;
+    wp[1] ^= k4;
+    wp[2] ^= k4;
+    wp[3] ^= k4;
+    wp += 4;
+    n -= 16u;
+  }
+  while ( n >= 4u )
+  {
+    *wp++ ^= k4;
+    n -= 4u;
+  }
+  p = (uint8_t *)wp;
+  while ( n > 0 )
+  {
+    *p++ ^= k1;
+    --n;
+  }
+  return (_BYTE *)p;
+#else
   _BYTE *result; // eax
   int i; // ecx
 
@@ -14039,11 +14167,62 @@ _BYTE *__cdecl sub_56FDD0(char a1, _BYTE *a2, int a3)
       *result++ ^= a1;
   }
   return result;
+#endif
 }
 
 //----- (0056FE00) --------------------------------------------------------
 void __cdecl sub_56FE00(char a1, _BYTE *a2, int a3, _BYTE *a4)
 {
+#ifdef __3DS__
+  if ( !a2 || a3 <= 0 || !a4 )
+    return;
+  uint8_t k1 = (uint8_t)a1;
+  uint32_t k4 = (uint32_t)k1 * 0x01010101u;
+  const uint8_t *s = (const uint8_t *)a2;
+  uint8_t *d = (uint8_t *)a4;
+  size_t n = (size_t)a3;
+  while ( n > 0 && ((uintptr_t)d & 3u) != 0 )
+  {
+    *d++ = *s++ ^ k1;
+    --n;
+  }
+  uint32_t *wd = (uint32_t *)(void *)d;
+  if ( ((uintptr_t)s & 3u) == 0 )
+  {
+    const uint32_t *ws = (const uint32_t *)(const void *)s;
+    while ( n >= 16u )
+    {
+      wd[0] = ws[0] ^ k4;
+      wd[1] = ws[1] ^ k4;
+      wd[2] = ws[2] ^ k4;
+      wd[3] = ws[3] ^ k4;
+      wd += 4;
+      ws += 4;
+      n -= 16u;
+    }
+    while ( n >= 4u )
+    {
+      *wd++ = *ws++ ^ k4;
+      n -= 4u;
+    }
+    s = (const uint8_t *)ws;
+  }
+  else
+  {
+    while ( n >= 4u )
+    {
+      *wd++ = nox_read_u32(s) ^ k4;
+      s += 4;
+      n -= 4u;
+    }
+  }
+  d = (uint8_t *)wd;
+  while ( n > 0 )
+  {
+    *d++ = *s++ ^ k1;
+    --n;
+  }
+#else
   _BYTE *v4; // esi
   int v5; // edi
   _BYTE *v6; // eax
@@ -14068,6 +14247,7 @@ void __cdecl sub_56FE00(char a1, _BYTE *a2, int a3, _BYTE *a4)
       }
     }
   }
+#endif
 }
 
 //----- (0056FE30) --------------------------------------------------------

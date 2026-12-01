@@ -448,10 +448,12 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
         : prepare_frame_slot(&s_bot_slot, bottom, "Bottom", &bot_src, &bot_gx_fmt, &bot_y0, &bot_h_al);
     bool bot_draw = bot_reuse || bot_upload;
 
+    nox_3ds_net_pump_rx();
     if (s_have_last_vb0) {
         int spins = 0;
         while ((u32)(C3D_FrameCounter(0) - s_last_vb0) < 2u && aptMainLoop() && spins++ < 4) {
             gspWaitForEvent(GSPGPU_EVENT_VBlank0, false);
+            nox_3ds_net_pump_rx();
         }
     }
     s_last_vb0 = C3D_FrameCounter(0);

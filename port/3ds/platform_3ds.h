@@ -462,6 +462,7 @@ bool               nox_3ds_soc_ensure_ready(void);
 bool               nox_3ds_soc_get_ip_info(uint32_t *out_ip_be, uint32_t *out_mask_be, uint32_t *out_bcast_be);
 bool               nox_3ds_soc_resolve_ipv4(const char *hostname, uint32_t *out_ip_be);
 void               nox_3ds_net_on_apt_suspend(bool suspended);
+void               nox_3ds_net_pump_rx(void);
 void               nox_3ds_lobby_init(void);
 void               nox_3ds_lobby_on_mode_change(nox_3ds_net_mode_t mode);
 void               nox_3ds_lobby_prefetch(void);
