@@ -17636,6 +17636,220 @@ int *__cdecl sub_463880(int *a1)
       nox_swprintf(v77, v14, v41, v53);
       sub_43FAF0(0, v77, v10, v13, 200, 0);
     }
+#ifdef __3DS__
+    if ( nox_3ds_font_is_enabled() )
+    {
+      static const wchar_t k_fmt_cur_tot_max[] = { '%', 'd', '/', '%', 'd', ' ', '(', '%', 'd', ')', 0 };
+      const int bar_w = 192;
+      const int right_x = v10 + bar_w;
+      const int bar_h = (v1 >= 10) ? 6 : 4;
+      const int row_step = v1 + bar_h + 2;
+      int y = sub_40A5C0(2048) ? (v13 + v1) : (v11 + v1);
+      int tw = 0;
+
+      /* Health: heading + right-aligned current/total (max), full-width two-tone bar below */
+      {
+        int cur_hp = sub_470CC0();
+        int tot_hp = *(_DWORD *)(v4 + 2247);
+        int cap_hp = sub_419A70(*v70);
+        int w_tot = (*v70 > 0.0f) ? sub_419A70((float)((double)(bar_w * tot_hp) / *v70)) : 0;
+        int w_cur = (*v70 > 0.0f) ? sub_419A70((float)((double)(bar_w * cur_hp) / *v70)) : 0;
+        if ( w_tot < 0 ) w_tot = 0;
+        if ( w_tot > bar_w ) w_tot = bar_w;
+        if ( w_cur < 0 ) w_cur = 0;
+        if ( w_cur > bar_w ) w_cur = bar_w;
+
+        sub_434390(v72);
+        v16 = sub_40F1D0((char *)&byte_587000[138496], 0, (const char *)&byte_587000[138460], 1896);
+        sub_43FAF0(0, v16, v10, y, 0, 0);
+        nox_swprintf(v77, k_fmt_cur_tot_max, cur_hp, tot_hp, cap_hp);
+        sub_43F840(0, v77, &tw, 0, 0);
+        sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+
+        sub_434460(*(int *)&byte_5D4594[2598268]);
+        sub_49CE30(v10, y + v1, bar_w, bar_h);
+        if ( w_tot > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2589776]);
+          sub_49CE30(v10, y + v1, w_tot, bar_h);
+        }
+        if ( w_cur > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2650644]);
+          sub_49CE30(v10, y + v1, w_cur, bar_h);
+        }
+        y += row_step;
+      }
+
+      /* Mana (casters): heading + right-aligned current/total (max), full-width two-tone bar below */
+      if ( *(_BYTE *)(v4 + 2251) )
+      {
+        int cur_mp = sub_470DD0();
+        int tot_mp = *(_DWORD *)(v4 + 2243);
+        int cap_mp = sub_419A70(v70[1]);
+        int w_tot = (v70[1] > 0.0f) ? sub_419A70((float)((double)(bar_w * tot_mp) / v70[1])) : 0;
+        int w_cur = (v70[1] > 0.0f) ? sub_419A70((float)((double)(bar_w * cur_mp) / v70[1])) : 0;
+        if ( w_tot < 0 ) w_tot = 0;
+        if ( w_tot > bar_w ) w_tot = bar_w;
+        if ( w_cur < 0 ) w_cur = 0;
+        if ( w_cur > bar_w ) w_cur = bar_w;
+
+        sub_434390(v72);
+        v20 = sub_40F1D0((char *)&byte_587000[138604], 0, (const char *)&byte_587000[138568], 1941);
+        sub_43FAF0(0, v20, v10, y, 0, 0);
+        nox_swprintf(v77, k_fmt_cur_tot_max, cur_mp, tot_mp, cap_mp);
+        sub_43F840(0, v77, &tw, 0, 0);
+        sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+
+        sub_434460(*(int *)&byte_5D4594[2650648]);
+        sub_49CE30(v10, y + v1, bar_w, bar_h);
+        if ( w_tot > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2650684]);
+          sub_49CE30(v10, y + v1, w_tot, bar_h);
+        }
+        if ( w_cur > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2649820]);
+          sub_49CE30(v10, y + v1, w_cur, bar_h);
+        }
+        y += row_step;
+      }
+
+      /* Strength: heading + right-aligned cur / cap, full-width bar below */
+      {
+        int cur_str = *(_DWORD *)(v4 + 2239);
+        int cap_str = sub_419A70(v70[3]);
+        int w_str = (v70[3] > 0.0f) ? sub_419A70((float)((double)(bar_w * cur_str) / v70[3])) : 0;
+        if ( w_str < 0 ) w_str = 0;
+        if ( w_str > bar_w ) w_str = bar_w;
+
+        sub_434390(v72);
+        v23 = sub_40F1D0((char *)&byte_587000[138712], 0, (const char *)&byte_587000[138676], 1975);
+        sub_43FAF0(0, v23, v10, y, 0, 0);
+        v24 = sub_40F1D0((char *)&byte_587000[138764], 0, (const char *)&byte_587000[138728], 1982);
+        nox_swprintf(v77, v24, cur_str, cap_str);
+        sub_43F840(0, v77, &tw, 0, 0);
+        sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+
+        sub_434460(*(int *)&byte_5D4594[2650660]);
+        sub_49CE30(v10, y + v1, bar_w, bar_h);
+        if ( w_str > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2597996]);
+          sub_49CE30(v10, y + v1, w_str, bar_h);
+        }
+        y += row_step;
+      }
+
+      /* Speed: preserve stock 90-px formula for haste/slow parity, scale segments to bar_w */
+      {
+        int base90 = (v70[2] > 0.0f) ? sub_419A70((float)((double)(90 * *(_DWORD *)(v4 + 2235)) / v70[2] + 0.5)) : 0;
+        float delta90 = (float)((double)*(float *)&byte_5D4594[1063100] / ((double)v71[2] * 0.000001));
+        if ( byte_5D4594[1062541] & 2 )
+          delta90 = (float)(((double)base90 + (double)delta90) * 1.25 - (double)base90);
+        if ( byte_5D4594[1062540] & 0x10 )
+          delta90 = (float)(((double)base90 + (double)delta90) * 0.5 - (double)base90);
+
+        int base_w = sub_419A70((float)((double)base90 * ((double)bar_w / 90.0)));
+        if ( base_w < 0 ) base_w = 0;
+        if ( base_w > bar_w ) base_w = bar_w;
+
+        sub_434390(v72);
+        v26 = sub_40F1D0((char *)&byte_587000[138824], 0, (const char *)&byte_587000[138788], 2006);
+        sub_43FAF0(0, v26, v10, y, 0, 0);
+
+        sub_434460(*(int *)&byte_5D4594[2614256]);
+        sub_49CE30(v10, y + v1, bar_w, bar_h);
+        if ( base_w > 0 )
+        {
+          sub_434460(*(int *)&byte_5D4594[2589772]);
+          sub_49CE30(v10, y + v1, base_w, bar_h);
+        }
+        if ( delta90 > 0.0f )
+        {
+          int buff_w = sub_419A70((float)((double)delta90 * ((double)bar_w / 90.0)));
+          if ( buff_w < 0 ) buff_w = 0;
+          if ( base_w + buff_w > bar_w ) buff_w = bar_w - base_w;
+          if ( buff_w > 0 )
+          {
+            sub_434460(*(int *)&byte_5D4594[2589772]);
+            sub_49CE30(v10 + base_w, y + v1, buff_w, bar_h);
+          }
+          sub_434390(*(int *)&byte_5D4594[2650684]);
+        }
+        else if ( delta90 < 0.0f )
+        {
+          int debuff_w = sub_419A70((float)((double)(-delta90) * ((double)bar_w / 90.0)));
+          int debuff_x = base_w - debuff_w;
+          if ( debuff_x < 0 )
+          {
+            debuff_w += debuff_x;
+            debuff_x = 0;
+          }
+          if ( debuff_x + debuff_w > bar_w )
+            debuff_w = bar_w - debuff_x;
+          if ( debuff_w > 0 )
+          {
+            sub_434460(*(int *)&byte_5D4594[2650648]);
+            sub_49CE30(v10 + debuff_x, y + v1, debuff_w, bar_h);
+          }
+        }
+
+        float spd_bonus = delta90 * 100.0f * 0.011111111f;
+        int cap_spd = sub_419A70((float)(v70[2] * 100.0 / v71[2]));
+        int cur_spd = sub_419A70((float)((double)*(int *)(v4 + 2235) * 100.0 / v71[2] + (double)spd_bonus + 0.5));
+        v28 = sub_40F1D0((char *)&byte_587000[138872], 0, (const char *)&byte_587000[138836], 2045);
+        nox_swprintf(v77, v28, cur_spd, cap_spd);
+        sub_43F840(0, v77, &tw, 0, 0);
+        sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+        sub_434390(v72);
+        y += row_step;
+      }
+
+      /* Armor: left-aligned heading at v10, right-aligned value */
+      {
+        sub_434390(v72);
+        v31 = sub_40F1D0((char *)&byte_587000[138932], 0, (const char *)&byte_587000[138896], 2072);
+        sub_43FAF0(0, v31, v10, y, 0, 0);
+        v50 = sub_419A70((float)(*(float *)&byte_5D4594[1062548] * 1000.0 + 0.5));
+        v32 = sub_40F1D0((char *)&byte_587000[138984], 0, (const char *)&byte_587000[138948], 2076);
+        nox_swprintf(v77, v32, v50, 1000);
+        sub_43F840(0, v77, &tw, 0, 0);
+        sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+        y += v1;
+      }
+
+      /* Weight: left-aligned at v10 (fixes stock left-border overlap), right-aligned value */
+      {
+        int weight = 0;
+        for ( unsigned __int8 *row = &byte_5D4594[1050160];
+              row < &byte_5D4594[1053120];
+              row += 148 )
+        {
+          unsigned __int8 *slot = row;
+          for ( int col = 0; col < 4; ++col )
+          {
+            if ( *slot )
+              weight += *slot * *(unsigned __int8 *)(*((_DWORD *)slot - 35) + 298);
+            slot += 3108;
+          }
+        }
+        sub_434390(v72);
+        v37 = sub_40F1D0((char *)&byte_587000[139084], 0, (const char *)&byte_587000[139048], 2099);
+        sub_43FAF0(0, v37, v10, y, 0, 0);
+        v66 = *(unsigned __int16 *)(v4 + 3652);
+        if ( weight > v66 )
+          sub_434390(*(int *)&byte_5D4594[2650644]);
+        v38 = sub_40F1D0((char *)&byte_587000[139132], 0, (const char *)&byte_587000[139096], 2107);
+        nox_swprintf(v77, v38, weight, v66);
+        sub_43F840(0, v77, &tw, 0, 0);
+        result = (int *)sub_43FAF0(0, v77, right_x - tw, y, 0, 0);
+        sub_434390(v72);
+        return result;
+      }
+    }
+#endif
     v15 = 2 * v1 + 2 + v13;
     v16 = sub_40F1D0((char *)&byte_587000[138496], 0, (const char *)&byte_587000[138460], 1896);
     sub_43FAF0(0, v16, v10, v15, 200, 0);
