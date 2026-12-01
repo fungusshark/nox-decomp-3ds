@@ -51536,6 +51536,16 @@ int __cdecl sub_43C8F0(int a1, int a2, int a3)
       a3 = ov_wy;
       v3 = 0; /* never let hovered entity override pinned spell world Y */
     }
+    else if ( nox_3ds_input_get_smart_cast_world(&ov_wx, &ov_wy) )
+    {
+      if ( ov_wx < 1 ) ov_wx = 1;
+      if ( ov_wx > 65534 ) ov_wx = 65534;
+      if ( ov_wy < 1 ) ov_wy = 1;
+      if ( ov_wy > 65534 ) ov_wy = 65534;
+      a2 = ov_wx;
+      a3 = ov_wy;
+      v3 = 0; /* never let nearby hovered item/NPC clobber Smart Cast target Y */
+    }
     else if ( nox_3ds_input_get_net_cursor_override(&ov_wx, &ov_wy) )
     {
       a2 = ov_wx;
