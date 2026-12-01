@@ -28,6 +28,7 @@ extern char *sub_437250(void);         /* gameplay viewport rect [l,t,r,b,...] *
 extern int sub_46AAB0(void *a1, int a2, int a3); /* GUI widget point-in-rect hit test */
 extern int sub_46ACC0(int a1);                   /* GUI widget hidden check */
 extern int sub_477600(void);                     /* dragging inventory item / spell icon */
+extern int sub_477620(void);                     /* hovered world cursor mode (3=shop, 4=talk, 13=use) */
 extern void sub_473970(nox_3ds_i2_t *dst, nox_3ds_i2_t *src); /* screen -> world coords */
 extern void sub_435670(nox_3ds_i2_t *dst);                    /* local hero world coords */
 extern void sub_49AB00(nox_3ds_i4_t *box, void (*cb)(int, int), int userdata); /* client drawable spatial query */
@@ -36,6 +37,7 @@ extern int sub_535250(void *ray_f4, void *hit_f2, void *wall_i2, char flags); /*
 extern int sub_4356C0(int dr, char enchant);     /* client drawable enchant check (0=invis, 21=infravision) */
 extern int sub_419150(int team_a, int team_b);   /* same-team check */
 extern int sub_4C3220(int dr);                   /* owned conjurer summon check */
+extern int sub_495A80(int net_code);             /* client-replicated friendly unit check (NPCs/allies) */
 extern int sub_40A5C0(int a1);                   /* game-mode flag test (6144 = quest/arena bypass) */
 extern int sub_57B450(int *dr);                  /* pickup allowed by server rules (Advanced Rules) */
 extern char *sub_417040(int net_code);           /* client player_info lookup by net_code */
@@ -132,6 +134,10 @@ typedef struct {
     float best_enemy_dx;
     float best_enemy_dy;
     bool  found_enemy;
+    float best_npc_d2;
+    float best_npc_dx;
+    float best_npc_dy;
+    bool  found_npc;
     float best_item_d2;
     float best_item_dx;
     float best_item_dy;
@@ -173,6 +179,36 @@ static void aim_friction_cb(int dr, int userdata)
     d2 = dx * dx + dy * dy;
 
     if (is_unit) {
+        if (cls & 0x2u) {
+            subcls = nox_read_u32(base + 116);
+            if (subcls & 0x4000u) /* non-selectable internal monster */
+                return;
+            if (nox_read_u32(base + 276) == 10u) /* corpse */
+                return;
+            if (sub_4C3220(dr)) /* own conjurer summon */
+                return;
+
+            /* Shopkeepers (subcls 0x8) and talkable NPCs (byte +280 & 0x10)
+             * get L-aim friction at secondary priority (below hostile enemies). */
+            if ((subcls & 0x8u) || (base[280] & 0x10u)) {
+                if (ctx->found_enemy || d2 >= ctx->best_npc_d2)
+                    return;
+                if (sub_4356C0(dr, 0) && !ctx->local_infravision)
+                    return;
+                if (!sub_4984B0(dr))
+                    return;
+                ctx->best_npc_d2 = d2;
+                ctx->best_npc_dx = dx;
+                ctx->best_npc_dy = dy;
+                ctx->found_npc   = true;
+                return;
+            }
+
+            /* Skip non-talkable friendly NPCs / quest allies / charmed units */
+            if (sub_495A80(nox_read_s32(base + 128)))
+                return;
+        }
+
         if (d2 >= ctx->best_enemy_d2)
             return;
 
@@ -180,22 +216,13 @@ static void aim_friction_cb(int dr, int userdata)
         if (sub_4356C0(dr, 0) && !ctx->local_infravision)
             return;
 
-        if (cls & 0x2u) {
-            /* Skip friendly NPCs/shopkeepers, corpses (state 10), and own summons */
-            subcls = nox_read_u32(base + 116);
-            if (subcls & 0x4008u)
-                return;
-            if (nox_read_u32(base + 276) == 10u)
-                return;
-            if (sub_4C3220(dr))
-                return;
-        }
-
         if (cls & 0x4u) {
-            /* Skip observers/spectators */
+            /* Skip observers/spectators and client-reported friendly players (Quest co-op) */
             int net_code = nox_read_s32(base + 128);
             char *pinfo = sub_417040(net_code);
             if (!pinfo || (pinfo[3680] & 1))
+                return;
+            if (sub_495A80(net_code))
                 return;
         }
 
@@ -213,8 +240,8 @@ static void aim_friction_cb(int dr, int userdata)
         ctx->found_enemy   = true;
     } else {
         /* Pickable ground item (any allowed pickup) — only matters
-         * if no enemy is inside the friction bubble. */
-        if (ctx->found_enemy || d2 >= ctx->best_item_d2)
+         * if no enemy or interactable NPC is inside the friction bubble. */
+        if (ctx->found_enemy || ctx->found_npc || d2 >= ctx->best_item_d2)
             return;
         if (!sub_4984B0(dr))
             return;
@@ -259,6 +286,10 @@ static float compute_aim_friction_scale(float cnx, float cny)
     ctx.best_enemy_dx     = 0.0f;
     ctx.best_enemy_dy     = 0.0f;
     ctx.found_enemy       = false;
+    ctx.best_npc_d2       = frad * frad;
+    ctx.best_npc_dx       = 0.0f;
+    ctx.best_npc_dy       = 0.0f;
+    ctx.found_npc         = false;
     ctx.best_item_d2      = item_rad * item_rad;
     ctx.best_item_dx      = 0.0f;
     ctx.best_item_dy      = 0.0f;
@@ -276,6 +307,11 @@ static float compute_aim_friction_scale(float cnx, float cny)
         dist    = sqrtf(ctx.best_enemy_d2);
         best_dx = ctx.best_enemy_dx;
         best_dy = ctx.best_enemy_dy;
+    } else if (ctx.found_npc) {
+        eff_rad = frad;
+        dist    = sqrtf(ctx.best_npc_d2);
+        best_dx = ctx.best_npc_dx;
+        best_dy = ctx.best_npc_dy;
     } else if (ctx.found_item) {
         eff_rad = item_rad;
         dist    = sqrtf(ctx.best_item_d2);
@@ -401,9 +437,12 @@ static void smart_cast_collect_cb(int dr, int userdata)
         return;
 
     if (cls & 0x2u) {
-        /* Skip friendly NPCs/shopkeepers, corpses (state 10), and own summons */
+        /* Skip non-selectable monsters (0x4000), shopkeepers (0x8), talkable
+         * campaign NPCs (byte +280 & 0x10), corpses (state 10), and own summons. */
         subcls = nox_read_u32(base + 116);
         if (subcls & 0x4008u)
+            return;
+        if (base[280] & 0x10u)
             return;
         if (nox_read_u32(base + 276) == 10u)
             return;
@@ -418,6 +457,10 @@ static void smart_cast_collect_cb(int dr, int userdata)
         if (!pinfo || (pinfo[3680] & 1))
             return;
     }
+
+    /* Skip client-reported friendly units (NPCs, allies, Quest co-op teammates) */
+    if (sub_495A80(nox_read_s32(base + 128)))
+        return;
 
     /* Skip same-team allies */
     if (ctx->local_dr && sub_419150(ctx->local_dr + 24, dr + 24))
@@ -765,6 +808,15 @@ bool nox_3ds_input_get_aim_lock(int *out_orient, int *out_x, int *out_y)
 bool nox_3ds_input_is_smart_cast_locked(void)
 {
     return (g_aim_lock_active && g_aim_lock_smart_cast);
+}
+
+bool nox_3ds_input_get_smart_cast_world(int *out_wx, int *out_wy)
+{
+    if (!g_aim_lock_active || !g_aim_lock_smart_cast)
+        return false;
+    if (out_wx) *out_wx = g_aim_lock_wx;
+    if (out_wy) *out_wy = g_aim_lock_wy;
+    return true;
 }
 
 bool nox_3ds_input_get_spell_pin(int *out_wx, int *out_wy)
@@ -1218,18 +1270,23 @@ void nox_3ds_input_process_hybrid(void)
             }
 
             /* --- A. Primary Weapon Trigger (R) ---
-             * Always prioritize hostile targets inside the weapon cone over nearby
-             * floor pickups/doors/NPCs; when no enemy is in cone, R interacts normally. */
+             * Prioritize hostile targets inside the weapon cone over nearby floor
+             * pickups, EXCEPT when directly hovering a Shopkeeper (3), Talkable NPC
+             * (4), or interactive Chest/Lever/Sign (13) without active C-Stick aiming. */
             if (r_down) {
                 bool sc_hit = false;
                 int twx = 0, twy = 0;
 
                 if (!hero_dead && !l_held) {
-                    float ax = cstick_active ? cnx : (cpad_mag > 0.0f ? cpad_nx : g_aim_dir_x);
-                    float ay = cstick_active ? cny : (cpad_mag > 0.0f ? cpad_ny : g_aim_dir_y);
-                    sc_hit = nox_3ds_smart_cast_find_target(
-                        hero_wx, hero_wy, ax, ay,
-                        NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL);
+                    int cid = sub_477620();
+                    bool hovering_world_interact = (!cstick_active && (cid == 3 || cid == 4 || cid == 13));
+                    if (!hovering_world_interact) {
+                        float ax = cstick_active ? cnx : (cpad_mag > 0.0f ? cpad_nx : g_aim_dir_x);
+                        float ay = cstick_active ? cny : (cpad_mag > 0.0f ? cpad_ny : g_aim_dir_y);
+                        sc_hit = nox_3ds_smart_cast_find_target(
+                            hero_wx, hero_wy, ax, ay,
+                            NOX_3DS_SC_CSTICK_MIN_DOT, &twx, &twy, NULL);
+                    }
                 }
 
                 if (sc_hit || g_cstick_or_r_active) {
@@ -1271,8 +1328,10 @@ void nox_3ds_input_process_hybrid(void)
                         g_r_defer_release_next = false;
                     }
                 } else {
-                    g_aim_lock_smart_cast  = false;
-                    g_r_defer_release_next = false;
+                    g_aim_lock_active       = false;
+                    g_aim_lock_world_pinned = false;
+                    g_aim_lock_smart_cast   = false;
+                    g_r_defer_release_next  = false;
                 }
             } else if (!spell_down) {
                 /* --- B. Continuous R Hold & Post-Tap Aim-Lock Maintenance --- */

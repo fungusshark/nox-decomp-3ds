@@ -358,6 +358,7 @@ bool nox_3ds_input_is_ranged_aim_held(void);
 bool nox_3ds_input_is_cstick_or_r_active(void);
 bool nox_3ds_input_get_aim_lock(int *out_orient, int *out_x, int *out_y);
 bool nox_3ds_input_is_smart_cast_locked(void);
+bool nox_3ds_input_get_smart_cast_world(int *out_wx, int *out_wy);
 bool nox_3ds_input_get_spell_pin(int *out_wx, int *out_wy);
 void nox_3ds_input_set_net_cursor_override(bool active, int wx, int wy);
 bool nox_3ds_input_get_net_cursor_override(int *out_wx, int *out_wy);
