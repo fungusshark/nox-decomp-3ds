@@ -48152,16 +48152,20 @@ int sub_4379F0()
           _DWORD *b3 = sub_46B0C0(root, 10050);
           _DWORD *b4 = sub_46B0C0(root, 10051);
           int bx = lst ? (int)lst[4] : 220;
-          if ( c0 ) { sub_46A9B0(c0, 16,  c0[5]); sub_46AB20(c0, 104, c0[3]); }
-          if ( c1 ) { sub_46A9B0(c1, 120, c1[5]); sub_46AB20(c1, 54,  c1[3]); }
-          if ( c2 ) { sub_46A9B0(c2, 174, c2[5]); sub_46AB20(c2, 78,  c2[3]); }
-          if ( c3 ) { sub_46A9B0(c3, 252, c3[5]); sub_46AB20(c3, 48,  c3[3]); }
-          if ( c4 ) { sub_46A9B0(c4, 300, c4[5]); sub_46AB20(c4, 92,  c4[3]); }
-          if ( b0 ) { sub_46A9B0(b0, bx + 16,  b0[5]); sub_46AB20(b0, 66, b0[3]); }
-          if ( b1 ) { sub_46A9B0(b1, bx + 120, b1[5]); sub_46AB20(b1, 52, b1[3]); }
-          if ( b2 ) { sub_46A9B0(b2, bx + 174, b2[5]); sub_46AB20(b2, 62, b2[3]); }
-          if ( b3 ) { sub_46A9B0(b3, bx + 252, b3[5]); sub_46AB20(b3, 46, b3[3]); }
-          if ( b4 ) { sub_46A9B0(b4, bx + 300, b4[5]); sub_46AB20(b4, 62, b4[3]); }
+          /* Inner black frame spans gx=216..599 (384px, bx=220). Keep symmetric
+           * 8px (4 phys px) side margins (x_rel=4..372, gx=224..592) so neither
+           * the 56px header plaques nor the row highlight bar overlap the frame,
+           * give Name +18px width, and separate all 5 header plaques cleanly. */
+          if ( c0 ) { sub_46A9B0(c0, 4,   c0[5]); sub_46AB20(c0, 122, c0[3]); }
+          if ( c1 ) { sub_46A9B0(c1, 126, c1[5]); sub_46AB20(c1, 62,  c1[3]); }
+          if ( c2 ) { sub_46A9B0(c2, 188, c2[5]); sub_46AB20(c2, 66,  c2[3]); }
+          if ( c3 ) { sub_46A9B0(c3, 254, c3[5]); sub_46AB20(c3, 62,  c3[3]); }
+          if ( c4 ) { sub_46A9B0(c4, 316, c4[5]); sub_46AB20(c4, 56,  c4[3]); }
+          if ( b0 ) { sub_46A9B0(b0, bx + 4,   b0[5]); sub_46AB20(b0, 56, b0[3]); }
+          if ( b1 ) { sub_46A9B0(b1, bx + 126, b1[5]); sub_46AB20(b1, 56, b1[3]); }
+          if ( b2 ) { sub_46A9B0(b2, bx + 188, b2[5]); sub_46AB20(b2, 56, b2[3]); }
+          if ( b3 ) { sub_46A9B0(b3, bx + 254, b3[5]); sub_46AB20(b3, 56, b3[3]); }
+          if ( b4 ) { sub_46A9B0(b4, bx + 316, b4[5]); sub_46AB20(b4, 56, b4[3]); }
           nox_3ds_ui_scroll_register_listbox_group(c0, c1, c2, c3, c4);
 
           _DWORD *pop = *(_DWORD **)&byte_5D4594[815000];
