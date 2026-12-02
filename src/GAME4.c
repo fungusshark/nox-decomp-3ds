@@ -32371,6 +32371,9 @@ static int nox_3ds_monster_is_dormant_far_o3ds(
     return 0;
   if ( (*(const uint32_t *)(uc + 1440) & 0xA0200u) != 0u )
     return 0;
+  /* Wake ally-healer monsters (0x1000) on unshifted (server_frame & 0x1F) == 0 ticks for sub_5411A0. */
+  if ( (server_frame & 0x1Fu) == 0u && (*(const uint32_t *)(uc + 1440) & 0x1000u) != 0u )
+    return 0;
   /* Mimics not yet disguised (0x40000) stay awake until disguised. */
   {
     const uint32_t mimic_id = nox_read_u32(&byte_5D4594[2488524]);
