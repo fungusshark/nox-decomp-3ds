@@ -471,6 +471,17 @@ void nox_3ds_invalidate_top_splash_tex(void)
     g_3ds_top_splash_presenting = 0;
 }
 
+void nox_3ds_clear_top_swbuf(void)
+{
+    void *top_sw = g_3ds_bot_sw_active ? g_3ds_saved_swbuf : *(void **)&byte_5D4594[3798780];
+    int w = *(_DWORD *)&byte_5D4594[3801784];
+    int h = *(_DWORD *)&byte_5D4594[3801788];
+    if (top_sw && w > 0 && h > 0)
+        memset(top_sw, 0, (size_t)w * (size_t)h * sizeof(uint16_t));
+    if (g_backbuffer1 && g_backbuffer1->pixels && g_backbuffer1->pitch > 0 && g_backbuffer1->h > 0)
+        memset(g_backbuffer1->pixels, 0, (size_t)g_backbuffer1->pitch * (size_t)g_backbuffer1->h);
+}
+
 static void nox_3ds_free_top_splash(void)
 {
     free(g_3ds_top_splash_pixels);

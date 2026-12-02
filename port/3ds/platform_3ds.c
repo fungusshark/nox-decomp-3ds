@@ -31,6 +31,8 @@ static bool g_initialized = false;
 static bool g_shutdown_done = false;
 static bool g_console_detached = false;
 static u64 g_start_ms = 0;
+static uintptr_t s_main_tls = 0;
+static volatile uint64_t s_main_sleep_ticks = 0;
 static aptHookCookie g_apt_hook_cookie;
 static bool g_apt_hook_registered = false;
 
@@ -44,6 +46,7 @@ static void nox_3ds_apt_hook_cb(APT_HookType hook, void *param)
         /* Mark Wi-Fi sockets suspended (lid close / HOME disconnects 3DS Wi-Fi)
          * and force a full fflush()/fsync() on open file descriptors. */
         nox_3ds_net_on_apt_suspend(true);
+        nox_3ds_perf_log_flush();
         nox_3ds_commit_save();
         break;
     case APTHOOK_ONRESTORE:
@@ -77,6 +80,8 @@ bool nox_3ds_init(void)
 
     osSetSpeedupEnable(true);
     g_start_ms = osGetTime();
+    s_main_tls = (uintptr_t)getThreadLocalStorage();
+    s_main_sleep_ticks = 0;
 
     gfxInitDefault();
     consoleInit(GFX_BOTTOM, &g_boot_console);
@@ -166,6 +171,7 @@ void nox_3ds_shutdown(void)
         return;
     g_shutdown_done = true;
 
+    nox_3ds_perf_log_flush();
     nox_3ds_commit_save();
     nox_3ds_load_log_flush();
     nox_3ds_crypt_cache_clear();
@@ -239,7 +245,19 @@ uint64_t nox_3ds_get_perf_freq(void)
 
 void nox_3ds_sleep_ms(uint32_t ms)
 {
+    u64 t0 = svcGetSystemTick();
     svcSleepThread((s64)ms * 1000000LL);
+    u64 dt = svcGetSystemTick() - t0;
+    if (s_main_tls != 0 && (uintptr_t)getThreadLocalStorage() == s_main_tls) {
+        s_main_sleep_ticks += dt;
+    }
+}
+
+uint64_t nox_3ds_perf_consume_main_sleep_ticks(void)
+{
+    uint64_t ticks = s_main_sleep_ticks;
+    s_main_sleep_ticks = 0;
+    return ticks;
 }
 
 const nox_3ds_state_t *nox_3ds_get_state(void)
@@ -318,25 +336,43 @@ static inline void p3ds_write_u32(void *p, uint32_t v)
     memcpy(p, &v, sizeof(v));
 }
 
+static int s_active_vp_w = 0; /* 0 = uninitialized, else 400 / 512 / 640 */
+
+static void viewport_dims_for_width(int req_w, int *out_w, int *out_h)
+{
+    if (req_w <= 400) {
+        *out_w = 400;
+        *out_h = 240;
+    } else if (req_w <= 512) {
+        *out_w = 512;
+        *out_h = 304;
+    } else {
+        *out_w = 640;
+        *out_h = 384;
+    }
+}
+
 void nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
                               int *out_w, int *out_h)
 {
-    static int s_env_checked = 0;
-    static int s_env_mode = -1; /* -1 = auto (400x240 on O3DS, 640x384 on N3DS), 0 = 400x240, 1 = 640x384 */
-    if (!s_env_checked) {
+    if (s_active_vp_w == 0) {
+        /* Default Old 3DS (!is_new_3ds) to 512x304 (37% fewer pixels than 640x384,
+         * 1.28x wider FOV than 400x240, exact 16px SWAR alignment); New 3DS -> 640x384. */
+        int def_w = g_3ds_state.is_new_3ds ? 640 : 512;
         const char *env_res = getenv("NOX_3DS_TOP_RES");
         if (env_res && *env_res) {
             if (strcmp(env_res, "400") == 0 || strcmp(env_res, "400x240") == 0 || strcmp(env_res, "0") == 0)
-                s_env_mode = 0;
+                def_w = 400;
+            else if (strcmp(env_res, "512") == 0 || strcmp(env_res, "512x304") == 0)
+                def_w = 512;
             else if (strcmp(env_res, "640") == 0 || strcmp(env_res, "640x384") == 0 || strcmp(env_res, "1") == 0)
-                s_env_mode = 1;
+                def_w = 640;
         }
-        s_env_checked = 1;
+        s_active_vp_w = def_w;
     }
 
-    bool use_native_400 = (s_env_mode >= 0) ? (s_env_mode == 0) : (!g_3ds_state.is_new_3ds);
-    int w = use_native_400 ? NOX_3DS_TOP_W : NOX_3DS_VP_W;
-    int h = use_native_400 ? NOX_3DS_TOP_H : NOX_3DS_VP_H;
+    int w = 640, h = 384;
+    viewport_dims_for_width(s_active_vp_w, &w, &h);
     int l = (NOX_3DS_LOGICAL_W - w) / 2;
     int t = (NOX_3DS_LOGICAL_H - h) / 2;
 
@@ -346,6 +382,118 @@ void nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
     if (out_b) *out_b = t + h - 1;
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
+}
+
+bool nox_3ds_set_top_viewport_width(int vp_w)
+{
+    if (vp_w != 400 && vp_w != 512 && vp_w != 640)
+        return false;
+
+    nox_3ds_perf_log_flush();
+    s_active_vp_w = vp_w;
+
+    int l, t, r, b, w, h;
+    nox_3ds_get_top_viewport(&l, &t, &r, &b, &w, &h);
+
+    /* Update live engine viewport rect (sub_437250 = &byte_5D4594[811068]) and mark
+     * floor ringbuffer + visibility tables dirty so live mid-map FOV changes take effect cleanly. */
+    p3ds_write_u32(&byte_5D4594[811068],  (uint32_t)l);
+    p3ds_write_u32(&byte_5D4594[811072],  (uint32_t)t);
+    p3ds_write_u32(&byte_5D4594[811076],  (uint32_t)r);
+    p3ds_write_u32(&byte_5D4594[811080],  (uint32_t)b);
+    p3ds_write_u32(&byte_5D4594[811100],  (uint32_t)w);
+    p3ds_write_u32(&byte_5D4594[811104],  (uint32_t)h);
+    p3ds_write_u32(&byte_5D4594[1193188], 1u);
+    p3ds_write_u32(&byte_5D4594[3799524], 1u);
+
+    nox_3ds_clear_top_swbuf();
+
+    char toast[32];
+    snprintf(toast, sizeof(toast), "FOV: %dx%d", w, h);
+    nox_3ds_font_show_custom_toast(toast, true);
+    printf("[3ds] Live Top viewport set to %dx%d ([%d..%d]x[%d..%d])\n", w, h, l, r, t, b);
+    return true;
+}
+
+void nox_3ds_set_textured_floors(bool enabled)
+{
+    uint32_t v = enabled ? 1u : 0u;
+    nox_3ds_perf_log_flush();
+    p3ds_write_u32(&byte_587000[154956],  v);
+    p3ds_write_u32(&byte_587000[154960],  v);
+    p3ds_write_u32(&byte_5D4594[1193156], 0u);
+    sub_481420(); /* updates floor callbacks and sets byte_5D4594[1193188] = 1 */
+    nox_3ds_font_show_custom_toast(enabled ? "TEX FLOORS: ON" : "TEX FLOORS: OFF", enabled);
+    printf("[3ds] Live TexturedFloors set to %u\n", (unsigned)v);
+}
+
+bool nox_3ds_get_textured_floors(void)
+{
+    return p3ds_read_u32(&byte_587000[154956]) != 0u;
+}
+
+static char     s_perf_log_buf[4096];
+static size_t   s_perf_log_len = 0;
+static bool     s_perf_log_started = false;
+static uint32_t s_perf_last_sample_ms = 0;
+static uint32_t s_perf_last_flush_ms = 0;
+
+void nox_3ds_perf_log_flush(void)
+{
+    if (s_perf_log_len == 0)
+        return;
+
+    const char *mode = s_perf_log_started ? "a" : "w";
+    FILE *f = fopen(NOX_3DS_DATA_ROOT "/perf.log", mode);
+    if (f) {
+        s_perf_log_started = true;
+        fwrite(s_perf_log_buf, 1, s_perf_log_len, f);
+        fflush(f);
+        fclose(f);
+    }
+    s_perf_log_len = 0;
+    s_perf_last_flush_ms = nox_3ds_get_ticks_ms();
+}
+
+void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
+{
+    if (!snap || !snap->valid)
+        return;
+
+    uint32_t now_ms = nox_3ds_get_ticks_ms();
+    if (s_perf_last_sample_ms != 0 && (uint32_t)(now_ms - s_perf_last_sample_ms) < 3000u)
+        return;
+    s_perf_last_sample_ms = now_ms;
+    if (s_perf_last_flush_ms == 0)
+        s_perf_last_flush_ms = now_ms;
+
+    char line[128];
+    int n = snprintf(line, sizeof(line),
+                     "[%ums] fps=%u.%u cpu=%u.%ums gpu=%u.%ums wld=%u.%ums cnv=%u.%ums bot=%u.%ums vp=%u tex=%u\n",
+                     (unsigned)now_ms,
+                     (unsigned)(snap->fps_x10 / 10u), (unsigned)(snap->fps_x10 % 10u),
+                     (unsigned)(snap->cpu_ms_x10 / 10u), (unsigned)(snap->cpu_ms_x10 % 10u),
+                     (unsigned)(snap->gpu_ms_x10 / 10u), (unsigned)(snap->gpu_ms_x10 % 10u),
+                     (unsigned)(snap->wld_ms_x10 / 10u), (unsigned)(snap->wld_ms_x10 % 10u),
+                     (unsigned)(snap->cnv_ms_x10 / 10u), (unsigned)(snap->cnv_ms_x10 % 10u),
+                     (unsigned)(snap->bot_ms_x10 / 10u), (unsigned)(snap->bot_ms_x10 % 10u),
+                     (unsigned)snap->vp_w, (unsigned)snap->tex_floors);
+    if (n <= 0)
+        return;
+    if ((size_t)n >= sizeof(line))
+        n = (int)(sizeof(line) - 1u);
+
+    if (s_perf_log_len + (size_t)n >= sizeof(s_perf_log_buf)) {
+        nox_3ds_perf_log_flush();
+    }
+    if (s_perf_log_len + (size_t)n < sizeof(s_perf_log_buf)) {
+        memcpy(s_perf_log_buf + s_perf_log_len, line, (size_t)n);
+        s_perf_log_len += (size_t)n;
+    }
+
+    if ((uint32_t)(now_ms - s_perf_last_flush_ms) >= 15000u) {
+        nox_3ds_perf_log_flush();
+    }
 }
 
 void nox_3ds_apply_o3ds_fast_gfx(void)

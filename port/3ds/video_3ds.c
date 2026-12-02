@@ -29,27 +29,116 @@ static nox_3ds_tex_slot_t s_top_slot;
 static nox_3ds_tex_slot_t s_bot_slot;
 static float              s_gamma = 1.0f;
 
-static uint32_t          s_perf_window_ms = 0;
-static uint32_t          s_perf_accum_frames = 0;
-static u32               s_last_vb0 = 0;
-static bool              s_have_last_vb0 = false;
+#define PERF_RING_LEN 30
 
-static void perf_sample_top_frame(void)
+typedef struct {
+    float wall_ms;
+    float cpu_ms;
+    float gpu_ms;
+    float wld_ms;
+    float cnv_ms;
+    float bot_ms;
+} perf_frame_sample_t;
+
+static perf_frame_sample_t s_perf_ring[PERF_RING_LEN];
+static uint32_t            s_perf_ring_head = 0;
+static uint32_t            s_perf_ring_count = 0;
+static u64                 s_post_present_tick = 0;
+static u64                 s_pending_wld_ticks = 0;
+static u64                 s_pending_cnv_ticks = 0;
+static u64                 s_pending_bot_ticks = 0;
+static uint32_t            s_perf_window_ms = 0;
+static u32                 s_last_vb0 = 0;
+static bool                s_have_last_vb0 = false;
+
+static uint16_t ms_to_x10_u16(float ms)
+{
+    if (ms <= 0.0f)
+        return 0u;
+    float v = ms * 10.0f + 0.5f;
+    if (v >= 65535.0f)
+        return 65535u;
+    return (uint16_t)v;
+}
+
+void nox_3ds_perf_note_subphases(uint64_t wld_ticks, uint64_t cnv_ticks, uint64_t bot_ticks)
+{
+    s_pending_wld_ticks = wld_ticks;
+    s_pending_cnv_ticks = cnv_ticks;
+    s_pending_bot_ticks = bot_ticks;
+}
+
+static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
+                                        u64 c3d_t0, u64 c3d_t1,
+                                        u64 top_prep_ticks, u64 top_gx_ticks,
+                                        u64 bot_prep_ticks, u64 bot_gx_ticks)
 {
     uint32_t now_ms = nox_3ds_get_ticks_ms();
-
     if (s_perf_window_ms == 0)
         s_perf_window_ms = now_ms;
 
-    s_perf_accum_frames++;
+    if (s_post_present_tick != 0 && c3d_t1 > s_post_present_tick) {
+        u64 wall_ticks = c3d_t1 - s_post_present_tick;
+        u64 pre_ticks  = (pre_vblank_tick > s_post_present_tick) ? (pre_vblank_tick - s_post_present_tick) : 0;
+        u64 act_pre    = (pre_ticks > sleep_ticks) ? (pre_ticks - sleep_ticks) : 0;
+        u64 act_c3d    = (c3d_t1 > c3d_t0) ? (c3d_t1 - c3d_t0) : 0;
+        u64 cnv_ticks  = s_pending_cnv_ticks + top_prep_ticks + top_gx_ticks;
+        u64 bot_ticks  = s_pending_bot_ticks + bot_prep_ticks + bot_gx_ticks;
+
+        perf_frame_sample_t *slot = &s_perf_ring[s_perf_ring_head];
+        slot->wall_ms = (float)((double)wall_ticks / CPU_TICKS_PER_MSEC);
+        slot->cpu_ms  = (float)((double)(act_pre + act_c3d) / CPU_TICKS_PER_MSEC);
+        /* C3D_GetDrawingTime() calls libctru osTickCounterRead() -> exact PICA200 GPU ms */
+        slot->gpu_ms  = C3D_GetDrawingTime();
+        slot->wld_ms  = (float)((double)s_pending_wld_ticks / CPU_TICKS_PER_MSEC);
+        slot->cnv_ms  = (float)((double)cnv_ticks / CPU_TICKS_PER_MSEC);
+        slot->bot_ms  = (float)((double)bot_ticks / CPU_TICKS_PER_MSEC);
+
+        s_perf_ring_head = (s_perf_ring_head + 1u) % PERF_RING_LEN;
+        if (s_perf_ring_count < PERF_RING_LEN)
+            ++s_perf_ring_count;
+    }
+
+    s_pending_wld_ticks = 0;
+    s_pending_cnv_ticks = 0;
+    s_pending_bot_ticks = 0;
+    (void)nox_3ds_perf_consume_main_sleep_ticks();
+    s_post_present_tick = c3d_t1;
 
     uint32_t elapsed = now_ms - s_perf_window_ms;
-    if (elapsed >= 500u && s_perf_accum_frames > 0) {
-        float fps = ((float)s_perf_accum_frames * 1000.0f) / (float)elapsed;
-        nox_3ds_perf_hud_update(fps);
+    if (elapsed >= 500u && s_perf_ring_count > 0) {
+        float sum_wall = 0.0f, sum_cpu = 0.0f, sum_gpu = 0.0f;
+        float sum_wld = 0.0f, sum_cnv = 0.0f, sum_bot = 0.0f;
+        for (uint32_t i = 0; i < s_perf_ring_count; ++i) {
+            sum_wall += s_perf_ring[i].wall_ms;
+            sum_cpu  += s_perf_ring[i].cpu_ms;
+            sum_gpu  += s_perf_ring[i].gpu_ms;
+            sum_wld  += s_perf_ring[i].wld_ms;
+            sum_cnv  += s_perf_ring[i].cnv_ms;
+            sum_bot  += s_perf_ring[i].bot_ms;
+        }
+        float inv_n = 1.0f / (float)s_perf_ring_count;
+        float avg_wall = sum_wall * inv_n;
+        float fps = (avg_wall > 0.1f) ? (1000.0f / avg_wall) : 0.0f;
+
+        int vp_w = NOX_3DS_VP_W;
+        nox_3ds_get_top_viewport(NULL, NULL, NULL, NULL, &vp_w, NULL);
+
+        nox_3ds_perf_snapshot_t snap;
+        snap.valid      = true;
+        snap.fps_x10    = ms_to_x10_u16(fps);
+        snap.cpu_ms_x10 = ms_to_x10_u16(sum_cpu * inv_n);
+        snap.gpu_ms_x10 = ms_to_x10_u16(sum_gpu * inv_n);
+        snap.wld_ms_x10 = ms_to_x10_u16(sum_wld * inv_n);
+        snap.cnv_ms_x10 = ms_to_x10_u16(sum_cnv * inv_n);
+        snap.bot_ms_x10 = ms_to_x10_u16(sum_bot * inv_n);
+        snap.vp_w       = (uint16_t)vp_w;
+        snap.tex_floors = nox_3ds_get_textured_floors() ? 1u : 0u;
+
+        nox_3ds_perf_hud_update(&snap);
+        nox_3ds_perf_log_sample(&snap);
         nox_3ds_state_mut()->fps = (uint32_t)(fps + 0.5f);
         s_perf_window_ms = now_ms;
-        s_perf_accum_frames = 0;
     }
 }
 
@@ -347,8 +436,13 @@ bool nox_3ds_video_init(int logical_w, int logical_h)
 
     nox_3ds_font_init();
 
+    s_perf_ring_head = 0;
+    s_perf_ring_count = 0;
+    s_post_present_tick = 0;
+    s_pending_wld_ticks = 0;
+    s_pending_cnv_ticks = 0;
+    s_pending_bot_ticks = 0;
     s_perf_window_ms = nox_3ds_get_ticks_ms();
-    s_perf_accum_frames = 0;
     s_last_vb0 = 0;
     s_have_last_vb0 = false;
     s_video_inited = true;
@@ -451,9 +545,11 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
     int top_y0 = 0, top_h_al = NOX_3DS_TEX_H;
     int bot_y0 = 0, bot_h_al = NOX_3DS_TEX_H;
     bool top_reuse = (top && top->reuse_tex && s_top_slot.inited && s_top_slot.has_content);
+    u64 tp0 = svcGetSystemTick();
     bool top_upload = top_reuse
         ? false
         : prepare_frame_slot(&s_top_slot, top, "Top", &top_src, &top_gx_fmt, &top_y0, &top_h_al);
+    u64 tp1 = svcGetSystemTick();
     if (!top_reuse && !top_upload)
         nox_3ds_invalidate_top_splash_tex();
     bool top_draw = top_reuse || top_upload;
@@ -461,6 +557,8 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
     bool bot_upload = bot_reuse
         ? false
         : prepare_frame_slot(&s_bot_slot, bottom, "Bottom", &bot_src, &bot_gx_fmt, &bot_y0, &bot_h_al);
+    u64 pre_vblank_tick = svcGetSystemTick();
+    u64 sleep_ticks = nox_3ds_perf_consume_main_sleep_ticks();
     if (!bot_reuse && !bot_upload && bottom)
         nox_3ds_swbuf_invalidate_bottom();
     bool bot_draw = bot_reuse || bot_upload;
@@ -474,15 +572,22 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
     s_last_vb0 = C3D_FrameCounter(0);
     s_have_last_vb0 = true;
 
-    if (top_draw)
-        perf_sample_top_frame();
+    u64 c3d_t0 = svcGetSystemTick();
+    u64 top_gx_ticks = 0;
+    u64 bot_gx_ticks = 0;
 
     if (C3D_FrameBegin(0)) {
         nox_3ds_font_upload_pending();
-        if (top_upload)
+        if (top_upload) {
+            u64 gx0 = svcGetSystemTick();
             enqueue_frame_upload(&s_top_slot, top_src, top_gx_fmt, top_y0, top_h_al);
-        if (bot_upload)
+            top_gx_ticks = svcGetSystemTick() - gx0;
+        }
+        if (bot_upload) {
+            u64 gx0 = svcGetSystemTick();
             enqueue_frame_upload(&s_bot_slot, bot_src, bot_gx_fmt, bot_y0, bot_h_al);
+            bot_gx_ticks = svcGetSystemTick() - gx0;
+        }
 
         draw_screen_pass(
             s_top_target, &s_top_slot,
@@ -506,6 +611,16 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
             nox_3ds_invalidate_top_splash_tex();
         if (bot_upload)
             nox_3ds_swbuf_invalidate_bottom();
+    }
+
+    u64 c3d_t1 = svcGetSystemTick();
+    if (top_draw) {
+        perf_record_completed_frame(pre_vblank_tick, sleep_ticks, c3d_t0, c3d_t1,
+                                    tp1 - tp0, top_gx_ticks,
+                                    pre_vblank_tick - tp1, bot_gx_ticks);
+    } else {
+        (void)nox_3ds_perf_consume_main_sleep_ticks();
+        s_post_present_tick = c3d_t1;
     }
 }
 
@@ -566,20 +681,26 @@ void nox_3ds_video_present_movie(const void *pixels, int w, int h, int pitch,
     const void *top_src = NULL;
     GX_TRANSFER_FORMAT top_gx_fmt = GX_TRANSFER_FMT_RGB5A1;
     int top_y0 = 0, top_h_al = NOX_3DS_TEX_H;
+    u64 tp0 = svcGetSystemTick();
     bool top_ready = prepare_frame_slot(&s_top_slot, &top, "MovieTop", &top_src, &top_gx_fmt, &top_y0, &top_h_al);
+    u64 pre_vblank_tick = svcGetSystemTick();
+    u64 sleep_ticks = nox_3ds_perf_consume_main_sleep_ticks();
 
     /* Ensure full brightness during cutscenes regardless of prior menu fade gamma. */
     float prev_gamma = s_gamma;
     s_gamma = 1.0f;
 
     s_have_last_vb0 = false;
-    if (top_ready)
-        perf_sample_top_frame();
+    u64 c3d_t0 = svcGetSystemTick();
+    u64 top_gx_ticks = 0;
 
     if (C3D_FrameBegin(0)) {
         nox_3ds_font_upload_pending();
-        if (top_ready)
+        if (top_ready) {
+            u64 gx0 = svcGetSystemTick();
             enqueue_frame_upload(&s_top_slot, top_src, top_gx_fmt, top_y0, top_h_al);
+            top_gx_ticks = svcGetSystemTick() - gx0;
+        }
 
         draw_screen_pass(
             s_top_target, &s_top_slot,
@@ -597,6 +718,14 @@ void nox_3ds_video_present_movie(const void *pixels, int w, int h, int pitch,
     }
 
     s_gamma = prev_gamma;
+    u64 c3d_t1 = svcGetSystemTick();
+    if (top_ready) {
+        perf_record_completed_frame(pre_vblank_tick, sleep_ticks, c3d_t0, c3d_t1,
+                                    pre_vblank_tick - tp0, top_gx_ticks, 0, 0);
+    } else {
+        (void)nox_3ds_perf_consume_main_sleep_ticks();
+        s_post_present_tick = c3d_t1;
+    }
 }
 
 int nox_3ds_blit_scaled_16(const void *src_pixels, int sw_surf, int sh_surf, int spitch,

@@ -199,8 +199,7 @@ static char           s_toast_msg[48] = "";
 static bool           s_toast_green = true;
 static bool           s_show_version_overlay = false;
 static bool           s_perf_hud_enabled = true;
-static bool           s_perf_has_sample = false;
-static float          s_perf_fps = 0.0f;
+static nox_3ds_perf_snapshot_t s_perf_snap;
 
 /* Stock .fnt metrics recorded from all 4 slots for exact auto-fit comparison */
 static bool           s_stock_loaded[FONT_SLOTS];
@@ -442,10 +441,18 @@ void nox_3ds_font_show_custom_toast(const char *msg, bool green)
     s_toast_until_ms = nox_3ds_get_ticks_ms() + TOAST_MS;
 }
 
-void nox_3ds_perf_hud_update(float fps)
+void nox_3ds_perf_hud_update(const nox_3ds_perf_snapshot_t *snap)
 {
-    s_perf_fps = fps;
-    s_perf_has_sample = true;
+    if (!snap)
+        return;
+    s_perf_snap = *snap;
+}
+
+void nox_3ds_perf_get_snapshot(nox_3ds_perf_snapshot_t *out)
+{
+    if (!out)
+        return;
+    *out = s_perf_snap;
 }
 
 bool nox_3ds_perf_hud_is_enabled(void)
@@ -457,9 +464,9 @@ void nox_3ds_perf_hud_toggle(void)
 {
     s_perf_hud_enabled = !s_perf_hud_enabled;
     nox_3ds_font_show_custom_toast(
-        s_perf_hud_enabled ? "FPS HUD: ON" : "FPS HUD: OFF",
+        s_perf_hud_enabled ? "PERF HUD: ON" : "PERF HUD: OFF",
         s_perf_hud_enabled);
-    fprintf(stderr, "[perf3ds] FPS HUD: %s\n",
+    fprintf(stderr, "[perf3ds] Perf HUD: %s\n",
             s_perf_hud_enabled ? "ON" : "OFF");
 }
 
@@ -575,10 +582,15 @@ static int crisp_glyph_width_logical(uint16_t ch, bool is_bottom)
     int adv_logical;
     if (is_bottom) {
         adv_logical = adv_phys * 2;
-    } else if (top_crisp_vp_width() == NOX_3DS_TOP_W) {
-        adv_logical = adv_phys;
     } else {
-        adv_logical = (adv_phys * 8 + 2) / 5;
+        int vpw = top_crisp_vp_width();
+        if (vpw <= NOX_3DS_TOP_W) {
+            adv_logical = adv_phys;
+        } else if (vpw <= 512) {
+            adv_logical = (adv_phys * 32 + 12) / 25;
+        } else {
+            adv_logical = (adv_phys * 8 + 2) / 5;
+        }
     }
     return (adv_logical > 1) ? (adv_logical - 1) : 1;
 }
@@ -952,6 +964,29 @@ static void draw_crisp_pill_overlay(int target_w, int target_h,
     }
 }
 
+static int measure_crisp_ascii_px(const char *s)
+{
+    int w = 0;
+    for (const char *p = s; *p; ++p) {
+        uint16_t c = (uint16_t)(unsigned char)*p;
+        if (c >= 0x20 && c <= 0x7E)
+            w += (int)s_crisp_font[c - 0x20].w + 1;
+    }
+    return (w > 0) ? (w - 1) : 0;
+}
+
+static void draw_crisp_ascii_line(const char *s, int x, int y, int target_w, int target_h, u32 fg)
+{
+    int cx = x;
+    for (const char *p = s; *p; ++p) {
+        uint16_t c = (uint16_t)(unsigned char)*p;
+        if (c >= 0x20 && c <= 0x7E) {
+            draw_tier_glyph_clipped(TIER_CRISP, c, cx, y, 0, 0, target_w, target_h, fg);
+            cx += (int)s_crisp_font[c - 0x20].w + 1;
+        }
+    }
+}
+
 static void draw_toast_overlay(int target_w, int target_h)
 {
     if (!s_atlas_inited || s_toast_until_ms == 0 || !s_toast_msg[0])
@@ -962,7 +997,7 @@ static void draw_toast_overlay(int target_w, int target_h)
         return;
     }
 
-    int custom_y = (s_perf_hud_enabled && s_perf_has_sample) ? 10 : 4;
+    int custom_y = (s_perf_hud_enabled && s_perf_snap.valid) ? 17 : 4;
     u32 fg = s_toast_green ? C2D_Color32(120, 255, 140, 255) : C2D_Color32(255, 210, 110, 255);
     draw_crisp_pill_overlay(target_w, target_h, s_toast_msg, false, false, custom_y,
                             C2D_Color32(10, 10, 16, 210), fg);
@@ -970,45 +1005,46 @@ static void draw_toast_overlay(int target_w, int target_h)
 
 void nox_3ds_perf_hud_draw_bottom(int target_w, int target_h)
 {
-    if (!s_perf_hud_enabled || !s_atlas_inited || !s_perf_has_sample)
+    if (!s_perf_hud_enabled || !s_atlas_inited || !s_perf_snap.valid)
         return;
 
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%u FPS", (unsigned)(s_perf_fps + 0.5f));
-    int text_w = 0;
-    for (const char *p = buf; *p; ++p) {
-        uint16_t c = (uint16_t)(unsigned char)*p;
-        if (c >= 0x20 && c <= 0x7E)
-            text_w += (int)s_crisp_font[c - 0x20].w + 1;
-    }
-    if (text_w > 0)
-        text_w -= 1;
+    char line1[64];
+    char line2[64];
+    snprintf(line1, sizeof(line1), "%u.%u FPS  CPU:%u.%ums  GPU:%u.%ums",
+             (unsigned)(s_perf_snap.fps_x10 / 10u), (unsigned)(s_perf_snap.fps_x10 % 10u),
+             (unsigned)(s_perf_snap.cpu_ms_x10 / 10u), (unsigned)(s_perf_snap.cpu_ms_x10 % 10u),
+             (unsigned)(s_perf_snap.gpu_ms_x10 / 10u), (unsigned)(s_perf_snap.gpu_ms_x10 % 10u));
+    snprintf(line2, sizeof(line2), "Wld:%u.%u Cnv:%u.%u Bot:%u.%u [%u T:%u]",
+             (unsigned)(s_perf_snap.wld_ms_x10 / 10u), (unsigned)(s_perf_snap.wld_ms_x10 % 10u),
+             (unsigned)(s_perf_snap.cnv_ms_x10 / 10u), (unsigned)(s_perf_snap.cnv_ms_x10 % 10u),
+             (unsigned)(s_perf_snap.bot_ms_x10 / 10u), (unsigned)(s_perf_snap.bot_ms_x10 % 10u),
+             (unsigned)s_perf_snap.vp_w, (unsigned)s_perf_snap.tex_floors);
 
-    u32 fg;
-    if (s_perf_fps >= 27.5f) {
-        fg = C2D_Color32(150, 245, 165, 245);
-    } else if (s_perf_fps >= 20.0f) {
-        fg = C2D_Color32(255, 215, 110, 245);
+    int w1 = measure_crisp_ascii_px(line1);
+    int w2 = measure_crisp_ascii_px(line2);
+    int max_w = (w1 > w2) ? w1 : w2;
+
+    u32 fg1;
+    if (s_perf_snap.fps_x10 >= 275u) {
+        fg1 = C2D_Color32(150, 245, 165, 245);
+    } else if (s_perf_snap.fps_x10 >= 200u) {
+        fg1 = C2D_Color32(255, 215, 110, 245);
     } else {
-        fg = C2D_Color32(255, 130, 120, 245);
+        fg1 = C2D_Color32(255, 130, 120, 245);
     }
+    u32 fg2 = C2D_Color32(195, 222, 248, 240);
 
-    int box_w = text_w + 2;
-    int box_h = 8;
+    int box_w = max_w + 4;
+    int box_h = 15;
     int bx = target_w - box_w;
+    if (bx < 0)
+        bx = 0;
     int by = 0;
     C2D_DrawRectSolid((float)bx, (float)by, 0.0f, (float)box_w, (float)box_h,
-                      C2D_Color32(8, 10, 16, 175));
+                      C2D_Color32(8, 10, 16, 195));
     C2D_SetTintMode(C2D_TintMult);
-    int cx = bx + 1;
-    int cy = 1;
-    for (const char *p = buf; *p; ++p) {
-        uint16_t c = (uint16_t)(unsigned char)*p;
-        if (c >= 0x20 && c <= 0x7E) {
-            draw_tier_glyph_clipped(TIER_CRISP, c, cx, cy, 0, 0, target_w, target_h, fg);
-            cx += (int)s_crisp_font[c - 0x20].w + 1;
-        }
-    }
+    draw_crisp_ascii_line(line1, target_w - w1 - 2, 1, target_w, target_h, fg1);
+    draw_crisp_ascii_line(line2, target_w - w2 - 2, 8, target_w, target_h, fg2);
 }
 
 static void draw_version_overlay(int target_w, int target_h)

@@ -18,6 +18,7 @@
  * used directly (same convention as net_sockets_3ds.c).
  */
 #include "platform_3ds.h"
+#include "perf_3ds.h"
 #include "playtest_hook_3ds.h"
 #include "playtest_gate.h"
 #include "playtest_aim.h"
@@ -158,9 +159,11 @@ typedef struct {
     uint16_t listen_port;
     uint32_t every;          /* publish every N calls (publish_every_n_frames) */
     uint32_t max_objects;
+    bool     enabled;
     bool     commands;
     bool     clip_viewport;
     bool     accept_any_src;
+    bool     reply_to_sender;
     uint32_t n_allow;
     bool     allow_any;      /* mp_server_allow=* (dev-only wildcard) */
     char     allow[PT_MAX_ALLOW][PT_GATE_NAME_MAX + 1]; /* mp_server_allow entries (<=15 chars) */
@@ -180,6 +183,8 @@ typedef struct {
 static int        g_pt_state = PT_UNINIT;
 static pt_cfg_t   g_cfg;
 static int        g_sock = -1;
+static struct sockaddr_in g_reply_addr;
+static bool       g_have_reply_addr = false;
 static uint32_t   g_tick;
 static uint32_t   g_seq;
 static bool       g_send_err_logged;
@@ -269,18 +274,26 @@ static bool cfg_bool(const char *v) { return v[0] == '1' || v[0] == 'y' || v[0] 
 
 static bool load_cfg(void)
 {
-    FILE *f = fopen(PT_CFG_PATH, "r");
-    if (!f)
-        return false;
-
     memset(&g_cfg, 0, sizeof(g_cfg));
     g_cfg.port = PT_DEFAULT_PORT;
     g_cfg.listen_port = PT_DEFAULT_LISTEN;
     g_cfg.every = 1;
     g_cfg.max_objects = NOX_PT_MAX_OBJECTS;
+    g_cfg.enabled = true;
     g_cfg.commands = true;
     g_cfg.clip_viewport = true;
-    bool have_host = false;
+    g_cfg.reply_to_sender = true;
+    g_cfg.accept_any_src = true;
+
+    bool explicit_reply = false;
+    bool explicit_accept_any = false;
+
+    FILE *f = fopen(PT_CFG_PATH, "r");
+    if (!f) {
+        /* Auto-enable in passive reply-to-sender mode when built with -DNOX_PLAYTEST_HOOK=ON:
+         * silent on the network until a valid NXPC packet pokes :47801 (WSL2 NAT friendly). */
+        return true;
+    }
 
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -319,11 +332,12 @@ static bool load_cfg(void)
         }
         v[strcspn(v, " \t\r\n#")] = '\0';
 
-        if (!strcmp(k, "host")) {
+        if (!strcmp(k, "enabled")) {
+            g_cfg.enabled = cfg_bool(v);
+        } else if (!strcmp(k, "host") || !strcmp(k, "dest_ip")) {
             struct in_addr a;
             if (inet_aton(v, &a)) {
                 g_cfg.host_ip_be = a.s_addr;
-                have_host = true;
             }
         } else if (!strcmp(k, "port")) {
             long n = strtol(v, NULL, 10);
@@ -343,12 +357,26 @@ static bool load_cfg(void)
             g_cfg.clip_viewport = cfg_bool(v);
         } else if (!strcmp(k, "accept_any_src")) {
             g_cfg.accept_any_src = cfg_bool(v);
+            explicit_accept_any = true;
+        } else if (!strcmp(k, "reply_to_sender")) {
+            g_cfg.reply_to_sender = cfg_bool(v);
+            explicit_reply = true;
         }
     }
     fclose(f);
 
-    if (!have_host) {
-        nox_3ds_net_log("[pt] %s present but has no valid host=a.b.c.d; hook disabled", PT_CFG_PATH);
+    if (!g_cfg.enabled) {
+        nox_3ds_net_log("[pt] disabled by %s (enabled=0)", PT_CFG_PATH);
+        return false;
+    }
+
+    if (g_cfg.host_ip_be == 0 && !explicit_reply)
+        g_cfg.reply_to_sender = true;
+    if (g_cfg.reply_to_sender && !explicit_accept_any)
+        g_cfg.accept_any_src = true;
+
+    if (g_cfg.host_ip_be == 0 && !g_cfg.reply_to_sender) {
+        nox_3ds_net_log("[pt] %s has host=0.0.0.0 and reply_to_sender=0; hook disabled", PT_CFG_PATH);
         return false;
     }
     return true;
@@ -421,8 +449,10 @@ static void pt_init(void)
 static void pt_log_active(void)
 {
     const uint8_t *ip = (const uint8_t *)&g_cfg.host_ip_be;
-    nox_3ds_net_log("[pt] playtest hook ACTIVE -> %u.%u.%u.%u:%u, cmd port %u, every %u, commands %s",
-                    ip[0], ip[1], ip[2], ip[3], (unsigned)g_cfg.port, (unsigned)g_cfg.listen_port,
+    nox_3ds_net_log("[pt] playtest hook ACTIVE -> %u.%u.%u.%u:%u (reply=%s), cmd port %u, every %u, commands %s",
+                    ip[0], ip[1], ip[2], ip[3], (unsigned)g_cfg.port,
+                    g_cfg.reply_to_sender ? "on" : "off",
+                    (unsigned)g_cfg.listen_port,
                     (unsigned)g_cfg.every, g_cfg.commands ? "on" : "off");
     g_pt_state = PT_ACTIVE;
 }
@@ -899,7 +929,8 @@ void nox_pt_note_msg(const unsigned char *p, int avail)
 }
 
 /* v6 block: session, newest events, scoreboard, obelisks. Returns the end. */
-static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects)
+static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects,
+                          const nox_3ds_perf_snapshot_t *perf)
 {
     ev_init_once();
     nox_pt_session_t ss;
@@ -921,6 +952,18 @@ static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects)
         ss.s_flags |= NOX_PT_SF_GAME_OVER;
     if (!g_ev_others_ok)
         ss.s_flags |= NOX_PT_SF_EV_GATED;
+    {
+        int cur_vp_w = NOX_3DS_VP_W;
+        nox_3ds_get_top_viewport(NULL, NULL, NULL, NULL, &cur_vp_w, NULL);
+        uint8_t vp_code = (cur_vp_w <= 400) ? 1u : ((cur_vp_w <= 512) ? 2u : 3u);
+        ss.s_flags |= (uint8_t)((vp_code << NOX_PT_SF_VP_SHIFT) & NOX_PT_SF_VP_MASK);
+        if (nox_3ds_get_textured_floors())
+            ss.s_flags |= NOX_PT_SF_TEX_FLOORS;
+        if (perf && perf->valid) {
+            ss.s_flags |= NOX_PT_SF_PERF_VALID;
+            ss.reserved = perf->cpu_ms_x10;
+        }
+    }
     ss.ev_next_seq = g_ev.next_seq;
     uint8_t *o = ne + sizeof(ss);
 
@@ -1136,18 +1179,28 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
         ne += sizeof(m);
         ++n_mis;
     }
+    nox_3ds_perf_snapshot_t perf;
+    memset(&perf, 0, sizeof(perf));
+    nox_3ds_perf_get_snapshot(&perf);
+
     vb[0] = read_spell_set();
-    vb[1] = 0;
+    vb[1] = perf.valid ? (uint8_t)(perf.gpu_ms_x10 > 255u ? 255u : perf.gpu_ms_x10) : 0u;
     vb[2] = n_mis;
     vb[3] = (uint8_t)sizeof(nox_pt_mis_t);
 
-    ne = append_v6(ne, netcode, export_objects);
+    ne = append_v6(ne, netcode, export_objects, &perf);
 
     struct sockaddr_in to;
-    memset(&to, 0, sizeof(to));
-    to.sin_family = AF_INET;
-    to.sin_port = htons(g_cfg.port);
-    to.sin_addr.s_addr = g_cfg.host_ip_be;
+    if (g_cfg.reply_to_sender && g_have_reply_addr) {
+        to = g_reply_addr;
+    } else if (g_cfg.host_ip_be != 0) {
+        memset(&to, 0, sizeof(to));
+        to.sin_family = AF_INET;
+        to.sin_port = htons(g_cfg.port);
+        to.sin_addr.s_addr = g_cfg.host_ip_be;
+    } else {
+        return; /* Passive reply-to-sender mode: wait until a peer pokes listen_port */
+    }
     size_t len = (size_t)(ne - g_txbuf);
     if (sendto(g_sock, g_txbuf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0 && !g_send_err_logged) {
         g_send_err_logged = true;
@@ -1296,6 +1349,15 @@ static void apply_cmd(const nox_pt_cmd_t *c, uint32_t now_ms)
     }
 }
 
+static void apply_cfg_cmd(const nox_pt_cmd_t *c)
+{
+    if (c->a == 1) {
+        (void)nox_3ds_set_top_viewport_width(c->b);
+    } else if (c->a == 2) {
+        nox_3ds_set_textured_floors(c->b != 0);
+    }
+}
+
 static void drain_cmds(bool accept, uint32_t now_ms)
 {
     for (int i = 0; i < PT_MAX_CMDS_PER_FRAME; ++i) {
@@ -1305,13 +1367,35 @@ static void drain_cmds(bool accept, uint32_t now_ms)
         ssize_t n = recvfrom(g_sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
         if (n <= 0)
             return; /* EAGAIN / nothing pending */
-        if (!accept || n != (ssize_t)sizeof(nox_pt_cmd_t))
+        if (n != (ssize_t)sizeof(nox_pt_cmd_t))
             continue;
-        if (!g_cfg.accept_any_src && from.sin_addr.s_addr != g_cfg.host_ip_be)
+        if (!g_cfg.accept_any_src && !g_cfg.reply_to_sender &&
+            g_cfg.host_ip_be != 0 && from.sin_addr.s_addr != g_cfg.host_ip_be)
             continue;
         nox_pt_cmd_t c;
         memcpy(&c, buf, sizeof(c));
         if (c.magic != NOX_PT_MAGIC_CMD || c.version != NOX_PT_CMD_VERSION)
+            continue;
+        if (g_cfg.reply_to_sender) {
+            if (!g_have_reply_addr ||
+                g_reply_addr.sin_addr.s_addr != from.sin_addr.s_addr ||
+                g_reply_addr.sin_port != from.sin_port) {
+                g_reply_addr = from;
+                g_have_reply_addr = true;
+                g_send_err_logged = false;
+                const uint8_t *ip = (const uint8_t *)&from.sin_addr.s_addr;
+                nox_3ds_net_log("[pt] reply_to_sender peer -> %u.%u.%u.%u:%u",
+                                ip[0], ip[1], ip[2], ip[3], (unsigned)ntohs(from.sin_port));
+            }
+        }
+        if (c.op == NOX_PT_OP_NOP)
+            continue;
+        if (c.op == NOX_PT_OP_CFG) {
+            if (g_cfg.commands)
+                apply_cfg_cmd(&c);
+            continue;
+        }
+        if (!accept)
             continue;
         apply_cmd(&c, now_ms);
     }
@@ -1464,6 +1548,7 @@ void nox_pt_shutdown(void)
         taps_release_all();
     nox_3ds_input_set_hook_world_aim(false, 0, 0);
     close_sock();
+    g_have_reply_addr = false;
     g_pt_state = PT_DISABLED;
     pt_gate_reset(&g_gate);
 }

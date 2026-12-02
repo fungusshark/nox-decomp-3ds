@@ -94,7 +94,10 @@ OPS = {
     "nop": 0, "move": 1, "aim": 2, "aimdir": 3, "attack": 4,
     "slot": 5, "heal": 6, "mana": 7, "jump": 8, "stop": 9,
     "spellset": 10,   # a = spell set 0..4 (W/E taps like ZL/ZR)
+    "cfg": 11,        # a=1 -> b=vp_w (400/512/640); a=2 -> b=tex_floors (0/1)
 }
+
+VP_CODES = {1: 400, 2: 512, 3: 640}
 
 # playerInfo+2251. Warrior = 0 verified in Azahar; 1/2 from the decomp (class 2
 # gates the creature book, GAME2.c:11437) and the OpenNox enum (UNVERIFIED live).
@@ -210,8 +213,8 @@ def decode_event(seq, frame, typ, b, a, c, d, e, f):
     return ev
 
 
-def decode_v6(data, off):
-    """v6 block at off -> (dict, end)."""
+def decode_v6(data, off, v5_flags=0):
+    """v6 block at off -> (dict, perf_or_none, end)."""
     if len(data) < off + SESSION_SIZE:
         raise ValueError("v6 packet missing session block")
     (mraw, map_seq, gflags, timer_ms, frag_limit, tlim, sflags, ev_next,
@@ -236,6 +239,16 @@ def decode_v6(data, off):
     for i in range(n_ob):
         nid, charge, _ = struct.unpack_from(OBL_FMT, data, p + i * ob_size)
         obl[nid] = charge
+    vp_code = (sflags >> 4) & 0x3
+    perf = None
+    if vp_code or (sflags & 0x08):
+        perf = {
+            "valid": bool(sflags & 0x08),
+            "cpu_ms": (_r / 10.0) if (sflags & 0x08) else None,
+            "gpu_ms": (v5_flags / 10.0) if (sflags & 0x08) else None,
+            "vp_w": VP_CODES.get(vp_code),
+            "tex_floors": bool(sflags & 0x40),
+        }
     return {
         "map": mraw.split(b"\0", 1)[0].decode("latin-1"),
         "map_seq": map_seq, "game_flags": gflags,
@@ -244,7 +257,7 @@ def decode_v6(data, off):
         "flags": [n for b, n in SESSION_FLAGS.items() if sflags & b],
         "game_over": bool(sflags & 1), "events_gated": bool(sflags & 4),
         "ev_next_seq": ev_next, "events": events, "scores": scores, "obelisks": obl,
-    }, end
+    }, perf, end
 
 
 class EventDedup:
@@ -288,6 +301,7 @@ def decode_state(data):
     mis = {}
     spell_set = None
     session = None
+    perf = None
     if version == 1:
         if len(data) != base_len:
             raise ValueError("length %d != %d" % (len(data), base_len))
@@ -320,7 +334,7 @@ def decode_state(data):
                 if mis_size < MIS_SIZE or len(data) < mis_end or (version == 5 and len(data) != mis_end):
                     raise ValueError("bad v5 block n=%d size=%d len=%d" % (n_mis, mis_size, len(data)))
                 if version >= 6:
-                    session, v6_end = decode_v6(data, mis_end)
+                    session, perf, v6_end = decode_v6(data, mis_end, _v5f)
                     if version == 6 and len(data) != v6_end:
                         raise ValueError("length %d != %d" % (len(data), v6_end))
                 spell_set = None if ss == 0xFF else ss
@@ -417,6 +431,7 @@ def decode_state(data):
         "version": version,
         "spell_set": spell_set,
         "session": session,   # v6: map/timer/limits/game over, events, scoreboard, obelisks (None before v6)
+        "perf": perf,         # v6+: optional 3DS CPU/GPU ms, viewport width, TexturedFloors
     }
 
 
@@ -550,6 +565,15 @@ def build_cmd(args):
         if not v or not 0 <= int(v[0]) <= 4:
             raise SystemExit("spellset needs a set 0..4")
         a = int(v[0])
+    elif op == "cfg":
+        if args.vp is not None:
+            a, b = 1, args.vp
+        elif args.tex is not None:
+            a, b = 2, args.tex
+        elif len(v) >= 2:
+            a, b = int(v[0]), int(v[1])
+        else:
+            raise SystemExit("cfg needs --vp {400,512,640} or --tex {0,1} (or two ints: a b)")
     return encode_cmd(op, a, b, args.ttl, 0)
 
 
@@ -708,6 +732,18 @@ def selftest():
     later = dict(sess, events=[(10, 905, 12, 3, 42, 1, 0, 0, 0), (13, 950, 3, 0, 17, 0, 0, 0, 0)])
     assert [e["seq"] for e in dd.feed(decode_state(encode_state(session=later)))] == [13] and dd.lost == 2
     assert decode_cmd(encode_cmd("spellset", 4)) == {"op": 10, "ttl_ms": 0, "seq": 0, "a": 4, "b": 0}
+    assert decode_cmd(encode_cmd("cfg", 1, 512)) == {"op": 11, "ttl_ms": 0, "seq": 0, "a": 1, "b": 512}
+    assert decode_cmd(encode_cmd("cfg", 2, 1)) == {"op": 11, "ttl_ms": 0, "seq": 0, "a": 2, "b": 1}
+    # Perf telemetry round-trip via v5_flags (gpu_ms_x10) + v6 s_flags/reserved (cpu_ms_x10, vp_w, tex_floors).
+    sess_perf = dict(sess, s_flags=0x08 | (2 << 4) | 0x40)
+    p6_raw = bytearray(encode_state(seq=10, flags=0x0226, net_id=42, session=sess_perf))
+    # ext_end + 1 = v5_flags (gpu_ms_x10 = 11 -> 1.1 ms); v6 session + 50 = reserved u16 (cpu_ms_x10 = 284 -> 28.4 ms)
+    v5_off = HDR_SIZE + 2 + 2
+    v6_off = v5_off + 4
+    p6_raw[v5_off + 1] = 11
+    struct.pack_into("<H", p6_raw, v6_off + 50, 284)
+    sp = decode_state(bytes(p6_raw))
+    assert sp["perf"] == {"valid": True, "cpu_ms": 28.4, "gpu_ms": 1.1, "vp_w": 512, "tex_floors": True}
     # v3 packets (no ext block) still decode.
     v3 = decode_state(encode_state(flags=0x0026, objects=objects[:1], names=[(17, "x")],
                                    version=3))
@@ -762,6 +798,7 @@ def main(argv=None):
     ls = sub.add_parser("listen", help="print state packets as JSON lines")
     ls.add_argument("--port", type=int, default=47800)
     ls.add_argument("--bind", default="0.0.0.0")
+    ls.add_argument("--poke", default=None, help="optional 3DS IP:listen_port to send NOP keepalive from listen socket (WSL2 NAT traversal)")
     ls.add_argument("--count", type=int, default=0, help="exit after N packets (0 = forever)")
     ls.add_argument("--every", type=int, default=1, help="print every Nth packet")
 
@@ -778,6 +815,8 @@ def main(argv=None):
     sd.add_argument("--x", type=int, default=0)
     sd.add_argument("--y", type=int, default=0)
     sd.add_argument("--self", dest="self_cast", action="store_true", help="slot: cast on self")
+    sd.add_argument("--vp", type=int, choices=[400, 512, 640], default=None, help="cfg: Top viewport width")
+    sd.add_argument("--tex", type=int, choices=[0, 1], default=None, help="cfg: TexturedFloors 0/1")
     sd.add_argument("op", choices=sorted(OPS))
     sd.add_argument("args", nargs="*")
 
@@ -787,6 +826,8 @@ def main(argv=None):
     if args.cmd == "listen":
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind((args.bind, args.port))
+        if args.poke:
+            s.sendto(encode_cmd("nop"), parse_hostport(args.poke))
         n = 0
         while True:
             data, addr = s.recvfrom(RECV_BUF)

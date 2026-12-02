@@ -58,7 +58,8 @@ enum {
     NOX_PT_OP_MANA      = 7,  /* quick mana potion (C) */
     NOX_PT_OP_JUMP      = 8,  /* MMB tap */
     NOX_PT_OP_STOP      = 9,  /* drop all overrides, release held inputs */
-    NOX_PT_OP_SPELLSET  = 10  /* a = spell set 0..4: W/E (ZL/ZR) taps, shorter way round the wrap */
+    NOX_PT_OP_SPELLSET  = 10, /* a = spell set 0..4: W/E (ZL/ZR) taps, shorter way round the wrap */
+    NOX_PT_OP_CFG       = 11  /* live 3DS video/perf config: a=1 -> b=vp_w (400/512/640); a=2 -> b=tex_floors (0/1) */
 };
 
 typedef struct __attribute__((packed)) nox_pt_ability {
@@ -151,7 +152,8 @@ typedef struct __attribute__((packed)) nox_pt_ext {
 _Static_assert(sizeof(nox_pt_ext_t)       == 20, "nox_pt_ext_t wire size");
 
 /* v5 block, after the ext block: u8 spell_set (0..4, 0xFF unknown), u8 v5_flags
- * (0, reserved), u8 n_mis, u8 entry_size (=12), then n_mis entries, one per
+ * (gpu_ms_x10 when NOX_PT_SF_PERF_VALID is set in v6 s_flags, else 0),
+ * u8 n_mis, u8 entry_size (=12), then n_mis entries, one per
  * exported missile object (class_flags & 1) in object order. See
  * docs/PLAYTEST_HOOK.md section 3, "v5 block". */
 #define NOX_PT_MAX_MIS          16u
@@ -176,6 +178,10 @@ _Static_assert(sizeof(nox_pt_cmd_t)       == 20, "nox_pt_cmd_t wire size");
 #define NOX_PT_SF_GAME_OVER     0x01u /* sub_40A5C0(8): winner banner up (set by 0x56..0x59, cleared by 0x2B) */
 #define NOX_PT_SF_TIMER_ON      0x02u /* sub_40A220(): game timer running, timer_ms valid */
 #define NOX_PT_SF_EV_GATED      0x04u /* MP gate closed: events about other objects are not recorded */
+#define NOX_PT_SF_PERF_VALID    0x08u /* perf telemetry valid in reserved (cpu_ms_x10) & v5_flags (gpu_ms_x10) */
+#define NOX_PT_SF_VP_SHIFT      4u    /* bits 4..5: 1=400x240, 2=512x304, 3=640x384 */
+#define NOX_PT_SF_VP_MASK       0x30u
+#define NOX_PT_SF_TEX_FLOORS    0x40u /* TexturedFloors active (byte_587000[154956] != 0) */
 typedef struct __attribute__((packed)) nox_pt_session {
     char     map[NOX_PT_MAP_BYTES]; /* sub_409B40() = byte_5D4594[2649740], NUL padded */
     uint32_t map_seq;       /* hook counter: +1 per accepted MSG_USE_MAP (0x2B) */
@@ -188,7 +194,7 @@ typedef struct __attribute__((packed)) nox_pt_session {
     uint8_t  n_ev, ev_size; /* events (oldest first) */
     uint8_t  n_score, score_size;
     uint8_t  n_obl, obl_size;
-    uint16_t reserved;
+    uint16_t reserved;      /* cpu_ms_x10 (active non-VBlank CPU ms * 10) when NOX_PT_SF_PERF_VALID */
 } nox_pt_session_t;
 _Static_assert(sizeof(nox_pt_session_t)   == 52, "nox_pt_session_t wire size");
 

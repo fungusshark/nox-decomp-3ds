@@ -111,6 +111,10 @@ nox_3ds_state_t       *nox_3ds_state_mut(void);
 static inline bool     nox_3ds_is_new_3ds(void) { return nox_3ds_get_state()->is_new_3ds; }
 void     nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
                                   int *out_w, int *out_h);
+bool     nox_3ds_set_top_viewport_width(int vp_w);
+void     nox_3ds_set_textured_floors(bool enabled);
+bool     nox_3ds_get_textured_floors(void);
+void     nox_3ds_perf_note_subphases(uint64_t wld_ticks, uint64_t cnv_ticks, uint64_t bot_ticks);
 void     nox_3ds_apply_o3ds_fast_gfx(void);
 bool     nox_3ds_migrate_o3ds_fast_gfx_once(void);
 
@@ -252,6 +256,7 @@ void nox_3ds_capture_top_splash(void);
 bool nox_3ds_has_top_splash(void);
 bool nox_3ds_present_top_splash(void);
 void nox_3ds_invalidate_top_splash_tex(void);
+void nox_3ds_clear_top_swbuf(void);
 void nox_3ds_skip_default_cursor_blit(void);
 
 /* Native 1:1 PICA200/citro2d Pixel Font Renderer (port/3ds/font_3ds.c) */

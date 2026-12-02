@@ -53573,6 +53573,9 @@ LABEL_24:
         int saved_cid = *(_DWORD *)&byte_5D4594[1097200];
 
         /* --- Pass 1: Top Screen (Primary SW buffer) --- */
+        uint64_t t_wld0 = nox_3ds_get_perf_counter();
+        uint64_t t_cnv0 = t_wld0;
+        uint64_t t_top_end = t_wld0;
         int vp_l = NOX_3DS_VP_LEFT, vp_t = NOX_3DS_VP_TOP;
         int vp_r = NOX_3DS_VP_RIGHT, vp_b = NOX_3DS_VP_BOTTOM;
         int vp_w = NOX_3DS_VP_W, vp_h = NOX_3DS_VP_H;
@@ -53635,6 +53638,7 @@ LABEL_24:
             sub_43FAF0(0, (void *)wtip, tx + 2, ty + 2, 0, 0);
           }
 
+          t_cnv0 = nox_3ds_get_perf_counter();
           sub_4AD170();
           nox_3ds_blit_cursor_to_top();
 
@@ -53644,11 +53648,17 @@ LABEL_24:
         }
         else if ( do_present )
         {
+          t_cnv0 = nox_3ds_get_perf_counter();
           sub_4AD170();
           if ( world_mode )
             nox_3ds_skip_default_cursor_blit();
         }
+        else
+        {
+          t_cnv0 = nox_3ds_get_perf_counter();
+        }
         nox_3ds_set_top_render_active(false);
+        t_top_end = nox_3ds_get_perf_counter();
 
         /* --- Pass 2: Bottom Screen (Secondary SW buffer -> 320x240) --- */
         {
@@ -53758,6 +53768,11 @@ LABEL_24:
               else if ( do_present )
                 nox_3ds_skip_default_cursor_blit();
             }
+          }
+          if ( do_present )
+          {
+            uint64_t t_bot_end = nox_3ds_get_perf_counter();
+            nox_3ds_perf_note_subphases(t_cnv0 - t_wld0, t_top_end - t_cnv0, t_bot_end - t_top_end);
           }
         }
       }
