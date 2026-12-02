@@ -9595,6 +9595,28 @@ int sub_501AE0()
 //----- (00501AF0) --------------------------------------------------------
 int __cdecl sub_501AF0(int a1, float *a2, float *a3)
 {
+#ifdef __3DS__
+  const int v4 = nox_read_s32(&byte_5D4594[28 * a1 + 1570284]);
+  if ( v4 <= 0 )
+    return 0;
+  {
+    const float dx = a2[0] - a3[0];
+    const float dy = a2[1] - a3[1];
+    const float max_r = (float)v4;
+    const float d2 = dy * dy + dx * dx + 0.1f;
+    if ( d2 >= max_r * max_r )
+      return 0;
+    const int v6 = (int)nox_3ds_vsqrtf_pos(d2);
+    if ( v6 >= v4 )
+      return 0;
+    int v7 = 100 * (v4 - v6) / v4;
+    if ( v7 > 100 )
+      v7 = 100;
+    else if ( v7 < 0 )
+      v7 = 0;
+    return v7 <= nox_read_s32(&byte_5D4594[1599068]) ? 0 : v7;
+  }
+#else
   float *v3; // eax
   int v4; // esi
   double v5; // st7
@@ -9630,6 +9652,7 @@ int __cdecl sub_501AF0(int a1, float *a2, float *a3)
     v7 = 100;
   }
   return v7 <= *(int *)&byte_5D4594[1599068] ? 0 : v7;
+#endif
 }
 
 //----- (00501BB0) --------------------------------------------------------
@@ -18637,11 +18660,20 @@ unsigned __int8 *__cdecl sub_50CDD0(int a1)
           v4 = *(_DWORD *)&byte_5D4594[2386192];
           if ( *(_DWORD *)&byte_5D4594[2386192] )
           {
+#ifdef __3DS__
+            const uint32_t server_frame = nox_read_u32(&byte_5D4594[2598000]);
+            const float mx = *(const float *)(v1 + 56);
+            const float my = *(const float *)(v1 + 60);
+#endif
             do
             {
               v5 = *(_DWORD *)(v4 + 16);
               v6 = *(_DWORD *)(v4 + 20);
+#ifdef __3DS__
+              if ( server_frame < v5 || server_frame - v5 > 2u )
+#else
               if ( *(_DWORD *)&byte_5D4594[2598000] < v5 || *(_DWORD *)&byte_5D4594[2598000] - v5 > 2 )
+#endif
               {
                 if ( v2 )
                   *(_DWORD *)(v2 + 20) = v6;
@@ -18656,7 +18688,29 @@ unsigned __int8 *__cdecl sub_50CDD0(int a1)
                   *(_DWORD *)(v4 + 4) = 0;
                 if ( *(_DWORD *)(v11 + 404) <= *(int *)(v4 + 16) )
                 {
+#ifdef __3DS__
+                  /* Fast distance reject BEFORE sub_50CF10 (which runs sub_5330C0 + BSP room lookup). */
+                  int in_range = 1;
+                  {
+                    const int sid = *(const int *)v4;
+                    const int max_dist = nox_read_s32(&byte_5D4594[28 * sid + 1570284]);
+                    if ( max_dist <= 0 )
+                    {
+                      in_range = 0;
+                    }
+                    else
+                    {
+                      const float sdx = *(const float *)(v4 + 8) - mx;
+                      const float sdy = *(const float *)(v4 + 12) - my;
+                      const float md = (float)max_dist;
+                      if ( sdy * sdy + sdx * sdx + 0.1f >= md * md )
+                        in_range = 0;
+                    }
+                  }
+                  if ( (in_range || sub_50D0C0((char)sub_501900(*(_DWORD *)v4), 0)) && sub_50CF10(v1, v4) )
+#else
                   if ( sub_50CF10(v1, v4) )
+#endif
                   {
                     v8 = sub_50D000(v1, v4);
                     if ( v8 > 0 && v8 > v12 )
@@ -28664,9 +28718,78 @@ BOOL __cdecl sub_517590(float a1, float a2)
       && v4 < *(int *)&byte_5D4594[2386944];
 }
 
+#ifdef __3DS__
+static inline int nox_3ds_grid_coord(float a1)
+{
+  if ( a1 >= 0.0f )
+  {
+    union { float f; uint32_t u; } conv;
+    conv.f = a1 * 0.011764706f + 8388608.0f;
+    return (int)(conv.u & 0x7FFFFFu);
+  }
+  return sub_419A70(a1);
+}
+
+#define NOX_3DS_MAX_LIVE_UNITS 1024
+static int s_nox_3ds_live_units[NOX_3DS_MAX_LIVE_UNITS];
+static int s_nox_3ds_live_units_count = 0;
+static uint32_t s_nox_3ds_live_units_frame = 0;
+static int s_nox_3ds_live_units_head = 0;
+static int s_nox_3ds_live_units_valid = 0;
+
+static const int *nox_3ds_get_live_units(int *out_count)
+{
+  const uint32_t cur_frame = nox_read_u32(&byte_5D4594[2598000]);
+  const int cur_head = nox_read_s32(&byte_5D4594[1556844]);
+  if ( !s_nox_3ds_live_units_valid
+    || s_nox_3ds_live_units_frame != cur_frame
+    || s_nox_3ds_live_units_head != cur_head )
+  {
+    int n = 0;
+    int overflow = 0;
+    for ( int o = cur_head; o; o = *(const int *)(o + 444) )
+    {
+      if ( (*(const uint8_t *)(o + 8) & 6u) != 0u
+        && (*(const uint32_t *)(o + 16) & 0x20u) == 0u )
+      {
+        if ( n >= NOX_3DS_MAX_LIVE_UNITS )
+        {
+          overflow = 1;
+          break;
+        }
+        s_nox_3ds_live_units[n++] = o;
+      }
+    }
+    s_nox_3ds_live_units_frame = cur_frame;
+    s_nox_3ds_live_units_head = cur_head;
+    if ( overflow )
+    {
+      s_nox_3ds_live_units_count = -1;
+      s_nox_3ds_live_units_valid = 1;
+      *out_count = -1;
+      return 0;
+    }
+    s_nox_3ds_live_units_count = n;
+    s_nox_3ds_live_units_valid = 1;
+  }
+  if ( s_nox_3ds_live_units_count < 0 )
+  {
+    *out_count = -1;
+    return 0;
+  }
+  *out_count = s_nox_3ds_live_units_count;
+  return s_nox_3ds_live_units;
+}
+#endif
+
 //----- (005175E0) --------------------------------------------------------
 int __cdecl sub_5175E0(float a1, int a2)
 {
+#ifdef __3DS__
+  const int c = nox_3ds_grid_coord(a1);
+  *(_DWORD *)a2 = c;
+  return a1 >= 0.0f ? a2 : c;
+#else
   int result; // eax
 
   if ( a1 >= 0.0 )
@@ -28682,6 +28805,7 @@ int __cdecl sub_5175E0(float a1, int a2)
     *(_DWORD *)a2 = result;
   }
   return result;
+#endif
 }
 
 //----- (00517640) --------------------------------------------------------
@@ -29041,6 +29165,60 @@ LABEL_12:
 //----- (00517C10) --------------------------------------------------------
 void __cdecl sub_517C10(float4 *a1, void (__cdecl *a2)(float *, int), int a3)
 {
+#ifdef __3DS__
+  const int v3 = nox_read_s32(&byte_587000[249172]);
+  if ( v3 < 1 && a2 )
+  {
+    const int v6 = v3 + 1;
+    const int stamp = nox_read_s32(&byte_5D4594[4 * v6 + 2386964]) + 1;
+    const int stamp_off = 4 * v6 + 248;
+    nox_write_u32(&byte_587000[249172], (uint32_t)v6);
+    nox_write_u32(&byte_5D4594[4 * v6 + 2386964], (uint32_t)stamp);
+
+    const float bx0 = a1->field_0;
+    const float by0 = a1->field_4;
+    const float bx1 = a1->field_8;
+    const float by1 = a1->field_C;
+    const int grid_dim = nox_read_s32(&byte_5D4594[2386944]);
+    const int *const grid_rows = (const int *)(uintptr_t)nox_read_u32(&byte_5D4594[2386940]);
+
+    int x0 = nox_3ds_grid_coord(bx0);
+    int y0 = nox_3ds_grid_coord(by0);
+    int x1 = nox_3ds_grid_coord(bx1);
+    int y1 = nox_3ds_grid_coord(by1);
+    if ( x0 < 0 )
+      x0 = 0;
+    if ( x1 >= grid_dim )
+      x1 = grid_dim - 1;
+    if ( y0 < 0 )
+      y0 = 0;
+    if ( y1 >= grid_dim )
+      y1 = grid_dim - 1;
+
+    for ( int cy = y0; cy <= y1; ++cy )
+    {
+      const int y_off = 16 * cy + 4;
+      for ( int cx = x0; cx <= x1; ++cx )
+      {
+        int node = *(const int *)(grid_rows[cx] + y_off);
+        while ( node )
+        {
+          const int obj = *(const int *)(node + 12);
+          int *const pstamp = (int *)(obj + stamp_off);
+          if ( *pstamp != stamp )
+          {
+            *pstamp = stamp;
+            float *const v20 = (float *)obj;
+            if ( v20[58] < bx1 && v20[60] > bx0 && v20[59] < by1 && v20[61] > by0 )
+              a2(v20, a3);
+          }
+          node = *(const int *)(node + 4);
+        }
+      }
+    }
+    nox_write_u32(&byte_587000[249172], (uint32_t)v3);
+  }
+#else
   int v3; // eax
   int v4; // et1
   void (__cdecl *v5)(float *, int); // ebp
@@ -29160,11 +29338,47 @@ void __cdecl sub_517C10(float4 *a1, void (__cdecl *a2)(float *, int), int a3)
       *(_DWORD *)&byte_587000[249172] = v21 - 1;
     }
   }
+#endif
 }
 
 //----- (00517DC0) --------------------------------------------------------
 void __cdecl sub_517DC0(float4 *a1, void (__cdecl *a2)(int, int), int a3)
 {
+#ifdef __3DS__
+  if ( a2 )
+  {
+    const int grid_dim = nox_read_s32(&byte_5D4594[2386944]);
+    const int *const grid_rows = (const int *)(uintptr_t)nox_read_u32(&byte_5D4594[2386940]);
+    int x0 = nox_3ds_grid_coord(a1->field_0);
+    int y0 = nox_3ds_grid_coord(a1->field_4);
+    int x1 = nox_3ds_grid_coord(a1->field_8);
+    int y1 = nox_3ds_grid_coord(a1->field_C);
+    if ( x0 < 0 )
+      x0 = 0;
+    if ( x1 >= grid_dim )
+      x1 = grid_dim - 1;
+    if ( y0 < 0 )
+      y0 = 0;
+    if ( y1 >= grid_dim )
+      y1 = grid_dim - 1;
+
+    for ( int cy = y0; cy <= y1; ++cy )
+    {
+      const int y_off = 16 * cy;
+      for ( int cx = x0; cx <= x1; ++cx )
+      {
+        int node = *(const int *)(grid_rows[cx] + y_off);
+        while ( node )
+        {
+          const int obj = *(const int *)(node + 12);
+          if ( *(const uint8_t *)(obj + 8) & 1u )
+            a2(obj, a3);
+          node = *(const int *)(node + 4);
+        }
+      }
+    }
+  }
+#else
   void (__cdecl *v3)(int, int); // ebp
   int v4; // ebx
   int v5; // edx
@@ -29239,6 +29453,7 @@ void __cdecl sub_517DC0(float4 *a1, void (__cdecl *a2)(int, int), int a3)
       ++v7;
     }
   }
+#endif
 }
 
 //----- (00517ED0) --------------------------------------------------------
@@ -29251,6 +29466,25 @@ void __cdecl sub_517ED0(float4 *a1, void (__cdecl *a2)(float *, int), int a3)
 //----- (00517F00) --------------------------------------------------------
 int *__cdecl sub_517F00(float *a1, void (__cdecl *a2)(int *, int), int a3)
 {
+#ifdef __3DS__
+  const float bx0 = a1[0];
+  const float by0 = a1[1];
+  const float bx1 = a1[2];
+  const float by1 = a1[3];
+  int *result = (int *)sub_410780();
+  for ( int *i = result; result; i = result )
+  {
+    const float dx = (float)(23 * i[1]);
+    if ( dx > bx0 && dx < bx1 )
+    {
+      const float dy = (float)(23 * i[2]);
+      if ( dy > by0 && dy < by1 )
+        a2(i, a3);
+    }
+    result = (int *)sub_410790(i);
+  }
+  return result;
+#else
   int *result; // eax
   int *i; // esi
   double v5; // st7
@@ -29269,11 +29503,99 @@ int *__cdecl sub_517F00(float *a1, void (__cdecl *a2)(int *, int), int a3)
     result = (int *)sub_410790(i);
   }
   return result;
+#endif
 }
 
 //----- (00517F90) --------------------------------------------------------
 void __cdecl sub_517F90(float2 *a1, float a2, void *a3, int a4)
 {
+#ifdef __3DS__
+  const int v3 = nox_read_s32(&byte_587000[249172]);
+  if ( v3 >= 1 || !a3 )
+    return;
+  const float r2 = a2 * a2;
+  /* Fast path for sub_5286D0 (monster unit-sight scan): iterate compact per-tick
+   * live-unit list directly instead of walking 289 prop-polluted spatial cells. */
+  if ( a3 == (void *)sub_5286D0 )
+  {
+    int unit_count = 0;
+    const int *units = nox_3ds_get_live_units(&unit_count);
+    if ( units )
+    {
+      nox_write_u32(&byte_587000[249172], (uint32_t)(v3 + 1));
+      for ( int idx = 0; idx < unit_count; ++idx )
+      {
+        const int o = units[idx];
+        if ( o != a4 && (*(const uint32_t *)(o + 16) & 0x8220u) == 0x0200u )
+        {
+          const float dx = a1->field_0 - *(const float *)(o + 56);
+          const float dy = a1->field_4 - *(const float *)(o + 60);
+          if ( dy * dy + dx * dx < r2 )
+            sub_5286D0(o, a4);
+        }
+      }
+      nox_write_u32(&byte_587000[249172], (uint32_t)v3);
+      return;
+    }
+  }
+  {
+    typedef void (__cdecl *circle_cb_t)(float *, int);
+    const circle_cb_t cb = (circle_cb_t)a3;
+    const int v6 = v3 + 1;
+    const int stamp = nox_read_s32(&byte_5D4594[4 * v6 + 2386964]) + 1;
+    const int stamp_off = 4 * v6 + 248;
+    nox_write_u32(&byte_587000[249172], (uint32_t)v6);
+    nox_write_u32(&byte_5D4594[4 * v6 + 2386964], (uint32_t)stamp);
+
+    const float bx0 = a1->field_0 - a2;
+    const float by0 = a1->field_4 - a2;
+    const float bx1 = a1->field_0 + a2;
+    const float by1 = a1->field_4 + a2;
+    const int grid_dim = nox_read_s32(&byte_5D4594[2386944]);
+    const int *const grid_rows = (const int *)(uintptr_t)nox_read_u32(&byte_5D4594[2386940]);
+
+    int x0 = nox_3ds_grid_coord(bx0);
+    int y0 = nox_3ds_grid_coord(by0);
+    int x1 = nox_3ds_grid_coord(bx1);
+    int y1 = nox_3ds_grid_coord(by1);
+    if ( x0 < 0 )
+      x0 = 0;
+    if ( x1 >= grid_dim )
+      x1 = grid_dim - 1;
+    if ( y0 < 0 )
+      y0 = 0;
+    if ( y1 >= grid_dim )
+      y1 = grid_dim - 1;
+
+    for ( int cy = y0; cy <= y1; ++cy )
+    {
+      const int y_off = 16 * cy + 4;
+      for ( int cx = x0; cx <= x1; ++cx )
+      {
+        int node = *(const int *)(grid_rows[cx] + y_off);
+        while ( node )
+        {
+          const int obj = *(const int *)(node + 12);
+          int *const pstamp = (int *)(obj + stamp_off);
+          if ( *pstamp != stamp )
+          {
+            *pstamp = stamp;
+            float *const v20 = (float *)obj;
+            if ( v20[58] < bx1 && v20[60] > bx0 && v20[59] < by1 && v20[61] > by0 )
+            {
+              const float dx = a1->field_0 - v20[14];
+              const float dy = a1->field_4 - v20[15];
+              if ( dy * dy + dx * dx < r2 )
+                cb(v20, a4);
+            }
+          }
+          node = *(const int *)(node + 4);
+        }
+      }
+    }
+    nox_write_u32(&byte_587000[249172], (uint32_t)v3);
+  }
+#else
   double v4; // st7
   uintptr_t a3a[4]; // [esp+0h] [ebp-20h]
   float4 a1a; // [esp+10h] [ebp-10h]
@@ -29297,11 +29619,19 @@ void __cdecl sub_517F90(float2 *a1, float a2, void *a3, int a4)
   a1a.field_C = a2 + a1->field_4;
 
   sub_517C10(&a1a, sub_518000, (int)(uintptr_t)a3a);
+#endif
 }
 
 //----- (00518000) --------------------------------------------------------
 void __cdecl sub_518000(float *a1, int a2)
 {
+#ifdef __3DS__
+  const float *const c = *(const float *const *)a2;
+  const float dx = c[0] - a1[14];
+  const float dy = c[1] - a1[15];
+  if ( dy * dy + dx * dx < *(const float *)(a2 + 4) )
+    (*(void (__cdecl **)(float *, _DWORD))(a2 + 8))(a1, *(_DWORD *)(a2 + 12));
+#else
   double v2; // st7
   double v3; // st6
 
@@ -29309,6 +29639,7 @@ void __cdecl sub_518000(float *a1, int a2)
   v3 = *(float *)(*(_DWORD *)a2 + 4) - a1[15];
   if ( v3 * v3 + v2 * v2 < *(float *)(a2 + 4) )
     (*(void (__cdecl **)(float *, _DWORD))(a2 + 8))(a1, *(_DWORD *)(a2 + 12));
+#endif
 }
 
 //----- (00518040) --------------------------------------------------------
@@ -31943,6 +32274,170 @@ void sub_51B0C0()
   }
 }
 
+#ifdef __3DS__
+typedef struct nox_3ds_awake_anchor_s
+{
+  float x;
+  float y;
+} nox_3ds_awake_anchor_t;
+
+static int nox_3ds_monster_is_dormant_far_o3ds(
+    int obj,
+    uint32_t server_frame,
+    const nox_3ds_awake_anchor_t *anchors,
+    int anchor_count)
+{
+  if ( anchor_count <= 0 )
+    return 0;
+  /* Never skip forced global sight-refresh frames. */
+  if ( server_frame == nox_read_u32(&byte_5D4594[2487684]) )
+    return 0;
+
+  /* Must be an enabled, live, unowned, non-friendly/non-charmed monster
+   * with zero enchantments and zero poison/burn stacks. */
+  if ( (*(const uint32_t *)(obj + 8) & 2u) == 0u )
+    return 0;
+  if ( (*(const uint32_t *)(obj + 16) & 0x1008022u) != 0x1000000u )
+    return 0;
+  if ( *(const int *)(obj + 508) != 0 )
+    return 0;
+  if ( (*(const uint32_t *)(obj + 12) & 0x28u) != 0u )
+    return 0;
+  if ( *(const uint32_t *)(obj + 340) != 0u )
+    return 0;
+  if ( *(const uint8_t *)(obj + 540) != 0u || *(const uint8_t *)(obj + 541) != 0u )
+    return 0;
+
+  const int uc = *(const int *)(obj + 748);
+  if ( !uc || *(const int *)(uc + 484) == 0 )
+    return 0;
+
+  /* Match sub_547210's exact (server_frame + obj[36] - uc[548]) & 0xF phase so
+   * every 16-tick periodic think tick ALSO lands on a waking (& 3 == 0) tick! */
+  if ( ((server_frame + *(const uint32_t *)(obj + 36) - *(const uint32_t *)(uc + 548)) & 3u) == 0u )
+    return 0;
+
+  /* Must be at full HP so sub_4EE460 natural HP regeneration is not needed. */
+  const uint16_t *const hp = *(const uint16_t *const *)(obj + 556);
+  if ( !hp || hp[2] == 0u || hp[0] != hp[2] )
+    return 0;
+
+  /* Must have zero velocity/force/Z-motion and no pending position delta. */
+  const float mx = *(const float *)(obj + 56);
+  const float my = *(const float *)(obj + 60);
+  if ( mx != *(const float *)(obj + 64) || my != *(const float *)(obj + 68) )
+    return 0;
+  if ( *(const float *)(obj + 80) != 0.0f
+    || *(const float *)(obj + 84) != 0.0f
+    || *(const float *)(obj + 88) != 0.0f
+    || *(const float *)(obj + 92) != 0.0f
+    || *(const float *)(obj + 104) != 0.0f
+    || *(const float *)(obj + 108) != 0.0f )
+  {
+    return 0;
+  }
+
+  /* Must be > 1100 px (~2 full 640x384 screens) from EVERY active player AND camera. */
+  for ( int idx = 0; idx < anchor_count; ++idx )
+  {
+    const float dx = mx - anchors[idx].x;
+    const float dy = my - anchors[idx].y;
+    if ( dy * dy + dx * dx <= 1210000.0f )
+      return 0;
+  }
+
+  /* Initial room polygon lookup (0xDEADFACE == -559023410) must already be resolved. */
+  if ( *(const int *)uc == -559023410 )
+    return 0;
+  /* Short cooldown byte (2094) must be 0, spell energy (1128) at 100%, 0 visible targets (1129). */
+  if ( *(const uint8_t *)(uc + 2094) != 0u
+    || *(const uint8_t *)(uc + 1128) < 0x64u
+    || *(const uint8_t *)(uc + 1129) != 0u )
+  {
+    return 0;
+  }
+  /* No combat/forced target, no active pathfinding, no sound alert, no scheduled sub_532800 timer. */
+  if ( *(const int *)(uc + 1196) != 0
+    || *(const int *)(uc + 1216) != 0
+    || *(const int *)(uc + 8) != 0
+    || *(const int *)(uc + 296) != 0
+    || *(const int *)(uc + 388) != 0
+    || *(const int *)(uc + 520) != 0 )
+  {
+    return 0;
+  }
+  /* No unprocessed hurt reaction and no hurt/possessed monster status flags. */
+  if ( *(const uint32_t *)(uc + 516) < *(const uint32_t *)(obj + 536) )
+    return 0;
+  if ( (*(const uint32_t *)(uc + 1440) & 0xA0200u) != 0u )
+    return 0;
+  /* Mimics not yet disguised (0x40000) stay awake until disguised. */
+  {
+    const uint32_t mimic_id = nox_read_u32(&byte_5D4594[2488524]);
+    if ( mimic_id != 0u
+      && *(const uint16_t *)(obj + 4) == (uint16_t)mimic_id
+      && (*(const uint32_t *)(uc + 1440) & 0x40000u) == 0u )
+    {
+      return 0;
+    }
+  }
+
+  /* AI action stack must be at base level 0, already entered (572 != 0), in IDLE (0) or stationary GUARD (4). */
+  if ( *(const int8_t *)(uc + 544) != 0 || *(const int *)(uc + 572) == 0 )
+    return 0;
+  {
+    const int act = *(const int *)(uc + 552);
+    if ( act == 0 )
+    {
+      /* Protect exact-equality OnIdle script callback (server_frame - uc[556] == *(int16_t *)(uc + 1220)). */
+      if ( *(const int *)(uc + 1228) != -1 )
+      {
+        const int16_t idle_wait = *(const int16_t *)(uc + 1220);
+        if ( idle_wait >= 0
+          && (uint32_t)(server_frame - *(const uint32_t *)(uc + 556)) <= (uint32_t)idle_wait )
+        {
+          return 0;
+        }
+      }
+    }
+    else if ( act == 4 )
+    {
+      const float gdx = *(const float *)(uc + 556) - mx;
+      const float gdy = *(const float *)(uc + 560) - my;
+      if ( gdy * gdy + gdx * gdx > 64.0f )
+        return 0;
+      if ( *(const uint16_t *)(obj + 124) != (uint16_t)*(const uint32_t *)(uc + 564) )
+        return 0;
+    }
+    else
+    {
+      return 0;
+    }
+  }
+
+  /* Wake immediately if any active 3-tick sound event in byte_5D4594[2386192] can reach this monster. */
+  for ( int snd = nox_read_s32(&byte_5D4594[2386192]); snd; snd = *(const int *)(snd + 20) )
+  {
+    const uint32_t sframe = *(const uint32_t *)(snd + 16);
+    if ( server_frame >= sframe && server_frame - sframe <= 2u )
+    {
+      const int sid = *(const int *)snd;
+      const int max_dist = nox_read_s32(&byte_5D4594[28 * sid + 1570284]);
+      if ( max_dist > 0 )
+      {
+        const float sdx = *(const float *)(snd + 8) - mx;
+        const float sdy = *(const float *)(snd + 12) - my;
+        const float md = (float)max_dist;
+        if ( sdy * sdy + sdx * sdx < md * md )
+          return 0;
+      }
+    }
+  }
+
+  return 1;
+}
+#endif
+
 //----- (0051B100) --------------------------------------------------------
 char sub_51B100()
 {
@@ -31955,7 +32450,9 @@ char sub_51B100()
   void (__cdecl *v6)(int); // eax
   int v7; // edi
   _WORD *v8; // eax
+#ifndef __3DS__
   double v9; // st7
+#endif
   int v10; // eax
   int v11; // ecx
   int v12; // eax
@@ -32003,21 +32500,53 @@ char sub_51B100()
   char *v54; // eax
   int v55; // eax
   double v56; // st7
+#ifndef __3DS__
   float v58; // [esp+0h] [ebp-48h]
   float v59; // [esp+0h] [ebp-48h]
-  char v60; // [esp+17h] [ebp-31h]
+#endif
+  char v60 = 0; // [esp+17h] [ebp-31h]
   float v61; // [esp+18h] [ebp-30h]
   float v62; // [esp+1Ch] [ebp-2Ch]
   float2 v63; // [esp+20h] [ebp-28h]
   float2 v64; // [esp+28h] [ebp-20h]
   float v65; // [esp+34h] [ebp-14h]
   float4 v66;
+#ifdef __3DS__
+  const int throttle_o3ds = !nox_3ds_is_new_3ds();
+  nox_3ds_awake_anchor_t anchors[64];
+  int anchor_count = 0;
+  const uint32_t server_frame = nox_read_u32(&byte_5D4594[2598000]);
+  const float eps_neg = (float)nox_read_f64(&byte_581450[10392]);
+  const float eps_pos = (float)nox_read_f64(&byte_581450[10256]);
+#endif
 
   for ( i = sub_4DA7C0(); i; i = sub_4DA7F0(i) )
   {
     v1 = *(_DWORD *)(i + 748);
     sub_4FA490(i);
     *(_DWORD *)(v1 + 288) = sub_54AF40(i);
+#ifdef __3DS__
+    if ( throttle_o3ds && anchor_count <= 62 )
+    {
+      const float px = *(const float *)(i + 56);
+      const float py = *(const float *)(i + 60);
+      anchors[anchor_count].x = px;
+      anchors[anchor_count].y = py;
+      ++anchor_count;
+      const int pinfo = *(const int *)(v1 + 276);
+      if ( pinfo )
+      {
+        const float cx = *(const float *)(pinfo + 3632);
+        const float cy = *(const float *)(pinfo + 3636);
+        if ( cx != px || cy != py )
+        {
+          anchors[anchor_count].x = cx;
+          anchors[anchor_count].y = cy;
+          ++anchor_count;
+        }
+      }
+    }
+#endif
   }
   v2 = sub_4DA8A0();
   if ( v2 )
@@ -32048,7 +32577,16 @@ char sub_51B100()
           }
           else if ( !(*(_BYTE *)(v2 + 16) & 2) )
           {
+#ifdef __3DS__
+            if ( !throttle_o3ds
+              || (uintptr_t)v6 != (uintptr_t)sub_50A5C0
+              || !nox_3ds_monster_is_dormant_far_o3ds(v2, server_frame, anchors, anchor_count) )
+            {
+              v6(v2);
+            }
+#else
             v6(v2);
+#endif
           }
         }
         if ( *(_BYTE *)(v2 + 8) & 2 )
@@ -32057,6 +32595,27 @@ char sub_51B100()
         v8 = *(_WORD **)(v2 + 556);
         if ( v8 )
           v8[1] = *v8;
+#ifdef __3DS__
+        *(_DWORD *)(v2 + 16) &= 0xFFEFFFFF;
+        v61 = __builtin_fabsf(*(const float *)(v2 + 64) - *(const float *)(v2 + 56));
+        v62 = __builtin_fabsf(*(const float *)(v2 + 68) - *(const float *)(v2 + 60));
+        if ( *(const float *)(v2 + 88) <= eps_neg
+          || *(const float *)(v2 + 88) >= eps_pos
+          || *(const float *)(v2 + 92) <= eps_neg
+          || *(const float *)(v2 + 92) >= eps_pos
+          || *(const float *)(v2 + 80) <= eps_neg
+          || *(const float *)(v2 + 80) >= eps_pos
+          || *(const float *)(v2 + 84) <= eps_neg
+          || *(const float *)(v2 + 84) >= eps_pos
+          || v61 <= eps_neg
+          || v61 >= eps_pos
+          || v62 <= eps_neg
+          || v62 >= eps_pos
+          || *(const float *)(v2 + 104) <= eps_neg
+          || *(const float *)(v2 + 104) >= eps_pos
+          || *(const float *)(v2 + 108) <= eps_neg
+          || *(const float *)(v2 + 108) >= eps_pos )
+#else
         v9 = *(float *)(v2 + 64) - *(float *)(v2 + 56);
         *(_DWORD *)(v2 + 16) &= 0xFFEFFFFF;
         v58 = v9;
@@ -32079,6 +32638,7 @@ char sub_51B100()
           || *(float *)(v2 + 104) >= *(double *)&byte_581450[10256]
           || *(float *)(v2 + 108) <= *(double *)&byte_581450[10392]
           || *(float *)(v2 + 108) >= *(double *)&byte_581450[10256] )
+#endif
         {
           sub_537610(v2);
           *(_DWORD *)(v2 + 16) &= 0xF7FFFFFF;
@@ -32089,7 +32649,12 @@ char sub_51B100()
           *(_DWORD *)(v2 + 92) = 0;
           *(_DWORD *)(v2 + 80) = 0;
           *(_DWORD *)(v2 + 84) = 0;
+#ifdef __3DS__
+          if ( *(const float *)(v2 + 104) != 0.0f )
+            sub_4E46F0(v2, 0.0f);
+#else
           sub_4E46F0(v2, 0.0);
+#endif
           v10 = *(_DWORD *)(v2 + 56);
           *(_DWORD *)(v2 + 68) = *(_DWORD *)(v2 + 60);
           v11 = *(_DWORD *)(v2 + 16);
@@ -32146,11 +32711,23 @@ char sub_51B100()
     *(_WORD *)(k + 124) = v21;
     if ( (unsigned __int8)v20 > 4u )
       *(_BYTE *)(k + 541) = 4;
+#ifdef __3DS__
+    {
+      const uint32_t ench = *(const uint32_t *)(k + 340);
+      float spd = (*(const float *)(k + 552) + *(const float *)(k + 548))
+                * (float)(5 - *(const uint8_t *)(k + 541))
+                * 0.2f;
+      if ( ench & (1u << 4) )
+        spd *= 0.5f;
+      *(float *)(k + 544) = spd;
+    }
+#else
     *(float *)(k + 544) = (*(float *)(k + 552) + *(float *)(k + 548))
                         * (5.0 - (double)*(unsigned __int8 *)(k + 541))
                         * 0.2;
     if ( sub_4FF350(k, 4) )
       *(float *)(k + 544) = *(float *)(k + 544) * 0.5;
+#endif
     if ( *(_BYTE *)(k + 541) || *(_BYTE *)(k + 540) )
     {
       v23 = *(_WORD *)(k + 542);
@@ -32173,7 +32750,12 @@ char sub_51B100()
         }
       }
     }
+#ifdef __3DS__
+    if ( *(_DWORD *)(k + 340) )
+      sub_4FF620(k);
+#else
     sub_4FF620(k);
+#endif
     if ( *(_BYTE *)(k + 540) )
     {
       v27 = *(_WORD **)(k + 556);
@@ -43101,6 +43683,14 @@ int __cdecl sub_527DB0(int a1, char a2)
 //----- (00527E00) --------------------------------------------------------
 int *__cdecl sub_527E00(int a1)
 {
+#ifdef __3DS__
+  if ( nox_3ds_net_get_mode() == NOX_3DS_NET_MODE_LOOPBACK )
+  {
+    int *p31 = (int *)(a1 + 560 + 4 * 31);
+    *p31 &= 0xFFF;
+    return p31 + 1;
+  }
+#endif
   int v1; // ecx
   int *result; // eax
   int v3; // edx
@@ -51731,6 +52321,43 @@ BOOL __cdecl sub_5330C0(int a1, int a2)
     *(_DWORD *)&byte_5D4594[2488516] = sub_4E3AA0((CHAR *)&byte_587000[263800]);
     *(_DWORD *)&byte_5D4594[2488520] = sub_4E3AA0((CHAR *)&byte_587000[263808]);
   }
+#ifdef __3DS__
+  if ( !a1 || !a2 || a1 == a2 )
+    return 0;
+  if ( !nox_read_u32(&byte_5D4594[2488544]) )
+  {
+    nox_write_u32(&byte_5D4594[2488540], (uint32_t)sub_4E3AA0((CHAR *)&byte_587000[263944]));
+    nox_write_u32(&byte_5D4594[2488544], (uint32_t)sub_4E3AA0((CHAR *)&byte_587000[263952]));
+  }
+  if ( !nox_read_u32(&byte_5D4594[2488548]) )
+    nox_write_u32(&byte_5D4594[2488548], (uint32_t)sub_4E3AA0((CHAR *)&byte_587000[263964]));
+  if ( !nox_read_u32(&byte_5D4594[2488552]) )
+    nox_write_u32(&byte_5D4594[2488552], (uint32_t)sub_4E3AA0((CHAR *)&byte_587000[263968]));
+
+  /* Zero-call fast-reject for plain unteamed, unowned, non-charmed dungeon monster pairs. */
+  if ( ((*(const uint32_t *)(a1 + 8) & 6u) == 2u)
+    && ((*(const uint32_t *)(a2 + 8) & 0x20006u) == 2u)
+    && *(const int *)(a1 + 508) == 0
+    && *(const int *)(a2 + 508) == 0
+    && *(const uint8_t *)(a1 + 52) == 0u
+    && *(const uint8_t *)(a2 + 52) == 0u
+    && (((*(const uint8_t *)(a1 + 12) | *(const uint8_t *)(a2 + 12)) & 8u) == 0u)
+    && (((*(const uint32_t *)(a1 + 340) | *(const uint32_t *)(a2 + 340)) & (1u << 28)) == 0u) )
+  {
+    const uint32_t t1 = *(const uint16_t *)(a1 + 4);
+    const uint32_t t2 = *(const uint16_t *)(a2 + 4);
+    const uint32_t id_40 = nox_read_u32(&byte_5D4594[2488540]);
+    const uint32_t id_44 = nox_read_u32(&byte_5D4594[2488544]);
+    const uint32_t id_48 = nox_read_u32(&byte_5D4594[2488548]);
+    const uint32_t id_52 = nox_read_u32(&byte_5D4594[2488552]);
+    const uint32_t id_20 = nox_read_u32(&byte_5D4594[2488520]);
+    if ( t1 != id_40 && t1 != id_44 && t1 != id_48 && t1 != id_52
+      && t2 != id_40 && t2 != id_44 && t2 != id_20 )
+    {
+      return 0;
+    }
+  }
+#endif
   if ( a1 )
   {
     if ( a2 )
@@ -51946,6 +52573,49 @@ char *__cdecl sub_533660(int a1)
 //----- (005336D0) --------------------------------------------------------
 long double __cdecl sub_5336D0(int a1)
 {
+#ifdef __3DS__
+  if ( nox_read_s32(&byte_587000[249172]) < 1 )
+  {
+    int unit_count = 0;
+    const int *units = nox_3ds_get_live_units(&unit_count);
+    if ( units )
+    {
+      const float sx = *(const float *)(a1 + 56);
+      const float sy = *(const float *)(a1 + 60);
+      float best_d2 = 1000000.0f;
+      int best_obj = 0;
+      for ( int idx = 0; idx < unit_count; ++idx )
+      {
+        const int o = units[idx];
+        if ( o != a1 && (*(const uint32_t *)(o + 16) & 0x8220u) == 0x0200u )
+        {
+          const float dx = sx - *(const float *)(o + 56);
+          const float dy = sy - *(const float *)(o + 60);
+          const float d2 = dy * dy + dx * dx;
+          if ( d2 < best_d2 && sub_5330C0(a1, o) )
+          {
+            best_d2 = d2;
+            best_obj = o;
+          }
+        }
+      }
+      nox_write_u32(&byte_5D4594[2487984], (uint32_t)best_obj);
+      if ( best_obj )
+      {
+        nox_write_f32(&byte_5D4594[2487980], best_d2);
+        return (long double)nox_3ds_vsqrtf_pos(best_d2);
+      }
+      nox_write_u32(&byte_5D4594[2487980], 1287568416u);
+      return -1.0;
+    }
+  }
+  nox_write_u32(&byte_5D4594[2487984], 0u);
+  nox_write_u32(&byte_5D4594[2487980], 1287568416u);
+  sub_517F90((float2 *)(a1 + 56), 1000.0f, sub_533720, a1);
+  if ( nox_read_u32(&byte_5D4594[2487984]) )
+    return (long double)nox_3ds_vsqrtf_pos(nox_read_f32(&byte_5D4594[2487980]));
+  return -1.0;
+#else
   long double result; // st7
 
   *(_DWORD *)&byte_5D4594[2487984] = 0;
@@ -51956,6 +52626,7 @@ long double __cdecl sub_5336D0(int a1)
   else
     result = -1.0;
   return result;
+#endif
 }
 
 //----- (00533720) --------------------------------------------------------
@@ -55221,6 +55892,100 @@ int __cdecl sub_5370E0(int a1, int a2, char a3)
 //----- (00537110) --------------------------------------------------------
 int __cdecl sub_537110(int a1, int a2)
 {
+#ifdef __3DS__
+  int NOX_ALIGN4 a3[7];
+  const float sx = *(const float *)(a1 + 56);
+  const float sy = *(const float *)(a1 + 60);
+  float tx, ty;
+  nox_write_f32(&a3[3], sx);
+  nox_write_f32(&a3[4], sy);
+  if ( *(const signed char *)(a2 + 8) < 0 && (*(const uint8_t *)(a2 + 12) & 4u) )
+  {
+    const int v3 = *(const int *)(a2 + 748);
+    const int dir_off = 8 * *(const int *)(v3 + 12);
+    tx = (float)(nox_read_s32(&byte_587000[dir_off + 196184]) / 2) + *(const float *)(a2 + 56);
+    ty = (float)(nox_read_s32(&byte_587000[dir_off + 196188]) / 2) + *(const float *)(a2 + 60);
+  }
+  else
+  {
+    tx = *(const float *)(a2 + 56);
+    ty = *(const float *)(a2 + 60);
+  }
+  nox_write_f32(&a3[5], tx);
+  nox_write_f32(&a3[6], ty);
+
+  /* Check wall/door tile raycast FIRST (5-instruction empty-tile hash probe)
+   * before walking the spatial object grid! Both checks are pure read-only. */
+  if ( !sub_535250((float4 *)&a3[3], 0, 0, 9) )
+    return 0;
+
+  const int depth = nox_read_s32(&byte_587000[249172]);
+  if ( depth >= 1 )
+    return 1;
+
+  {
+    const float bx0 = sx < tx ? sx : tx;
+    const float bx1 = sx < tx ? tx : sx;
+    const float by0 = sy < ty ? sy : ty;
+    const float by1 = sy < ty ? ty : sy;
+    const int v6 = depth + 1;
+    const int stamp = nox_read_s32(&byte_5D4594[4 * v6 + 2386964]) + 1;
+    const int stamp_off = 4 * v6 + 248;
+    const int grid_dim = nox_read_s32(&byte_5D4594[2386944]);
+    const int *const grid_rows = (const int *)(uintptr_t)nox_read_u32(&byte_5D4594[2386940]);
+
+    nox_write_u32(&byte_587000[249172], (uint32_t)v6);
+    nox_write_u32(&byte_5D4594[4 * v6 + 2386964], (uint32_t)stamp);
+
+    int x0 = nox_3ds_grid_coord(bx0);
+    int y0 = nox_3ds_grid_coord(by0);
+    int x1 = nox_3ds_grid_coord(bx1);
+    int y1 = nox_3ds_grid_coord(by1);
+    if ( x0 < 0 )
+      x0 = 0;
+    if ( x1 >= grid_dim )
+      x1 = grid_dim - 1;
+    if ( y0 < 0 )
+      y0 = 0;
+    if ( y1 >= grid_dim )
+      y1 = grid_dim - 1;
+
+    a3[0] = 1;
+    a3[1] = a1;
+    a3[2] = a2;
+
+    for ( int cy = y0; cy <= y1; ++cy )
+    {
+      const int y_off = 16 * cy + 4;
+      for ( int cx = x0; cx <= x1; ++cx )
+      {
+        int node = *(const int *)(grid_rows[cx] + y_off);
+        while ( node )
+        {
+          const int obj = *(const int *)(node + 12);
+          int *const pstamp = (int *)(obj + stamp_off);
+          if ( *pstamp != stamp )
+          {
+            *pstamp = stamp;
+            float *const v20 = (float *)obj;
+            if ( v20[58] < bx1 && v20[60] > bx0 && v20[59] < by1 && v20[61] > by0 )
+            {
+              sub_537230(v20, (int)a3);
+              if ( !a3[0] )
+              {
+                nox_write_u32(&byte_587000[249172], (uint32_t)depth);
+                return 0;
+              }
+            }
+          }
+          node = *(const int *)(node + 4);
+        }
+      }
+    }
+    nox_write_u32(&byte_587000[249172], (uint32_t)depth);
+    return 1;
+  }
+#else
   int v2; // eax
   int v3; // esi
   int v4; // eax
@@ -55272,6 +56037,7 @@ int __cdecl sub_537110(int a1, int a2)
   else
     result = 0;
   return result;
+#endif
 }
 
 //----- (00537230) --------------------------------------------------------

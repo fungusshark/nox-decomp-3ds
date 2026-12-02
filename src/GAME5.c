@@ -9882,11 +9882,18 @@ int sub_552460()
 //----- (005524C0) --------------------------------------------------------
 unsigned int sub_5524C0()
 {
+#ifdef __3DS__
+  nox_write_u32(&byte_5D4594[2495920], timeGetTime());
+  if ( nox_3ds_net_get_mode() == NOX_3DS_NET_MODE_LOOPBACK )
+    return 0;
+#endif
   unsigned int v0; // edi
   unsigned int *v1; // esi
   unsigned int result; // eax
 
+#ifndef __3DS__
   *(_DWORD *)&byte_5D4594[2495920] = timeGetTime();
+#endif
   v0 = 0;
   v1 = (unsigned int *)&byte_5D4594[3843788];
   do
@@ -17692,6 +17699,144 @@ BOOL __cdecl sub_57C8A0(float4 *a1, float2 *a2, float2 *a3)
 //----- (0057C9A0) --------------------------------------------------------
 char __cdecl sub_57C9A0(int a1, int a2, float *a3, float *a4, char a5)
 {
+#ifdef __3DS__
+  if ( (unsigned int)a1 >= 256u || (unsigned int)a2 >= 256u )
+    return 0;
+  {
+    const uint32_t bucket = ((uint32_t)a2 + ((uint32_t)a1 << 8)) & 0x1FFFu;
+    int w = *(const int *)(uintptr_t)(nox_read_u32(&byte_5D4594[251544]) + 4u * bucket);
+    while ( w
+         && (*(const unsigned char *)(w + 5) != (unsigned int)a1
+          || *(const unsigned char *)(w + 6) != (unsigned int)a2
+          || (*(const unsigned char *)(w + 4) & 0x20u) != 0u) )
+    {
+      w = *(const int *)(w + 16);
+    }
+    if ( !w )
+      return 0;
+
+    char v6 = a5;
+    if ( a5 & 8 )
+    {
+      const float scale = nox_read_f32(&byte_587000[313536]);
+      const float dx = (float)a1 * scale + 11.5f - a3[0];
+      const float dy = (float)a2 * scale + 11.5f - a3[1];
+      if ( dy * dy + dx * dx < 3600.0f )
+        v6 = a5 | 4;
+    }
+
+    unsigned char v31;
+    int v9;
+    const unsigned char w_flags = *(const unsigned char *)(w + 4);
+    if ( (w_flags & 0x10u) == 0u )
+    {
+      const unsigned char v30 = (unsigned char)((16 * (~v6 & 4)) | ((v6 & 1) ? 0x10 : 0));
+      if ( (!(v30 & 0x40u) && (w_flags & 0x40u))
+        || ((w_flags & 4u) && *(const unsigned char *)(*(const int *)(w + 28) + 22) > 0xBu) )
+      {
+        return 0;
+      }
+      v31 = *(const unsigned char *)w;
+      if ( v31 == 255u )
+        return 0;
+      v9 = ((v6 & 1) || (((a1 + a2) & 1) == 0)) ? w : 0;
+    }
+    else
+    {
+      char v30 = (char)(16 * (~v6 & 4));
+      if ( v6 & 1 )
+        v30 |= 0x10;
+      v31 = (unsigned char)sub_57B500(a1, a2, v30);
+      if ( v31 == 255u )
+        return 0;
+      v9 = (v6 & 1) ? w : sub_410580(a1, a2);
+    }
+
+    if ( !v9 || (v6 < 0 && (*(const unsigned char *)(v9 + 4) & 4u) && (*(const unsigned char *)(*(const int *)(v9 + 28) + 20) & 2u)) )
+      return 0;
+    const int v10 = nox_read_s32(&byte_5D4594[12332 * *(const unsigned char *)(v9 + 1) + 2692780]);
+    if ( (v10 & 2) || ((v6 & 0x40) && !(v10 & 1)) )
+      return 0;
+
+    float v26, v28, v27, v29;
+    if ( a3[0] >= a3[2] )
+    {
+      v26 = a3[2];
+      v28 = a3[0];
+    }
+    else
+    {
+      v26 = a3[0];
+      v28 = a3[2];
+    }
+    if ( a3[1] >= a3[3] )
+    {
+      v27 = a3[3];
+      v29 = a3[1];
+    }
+    else
+    {
+      v27 = a3[1];
+      v29 = a3[3];
+    }
+
+    float2 a2a, a3a, v23, v25;
+    a2a.field_0 = (float)(23 * a1);
+    a2a.field_4 = (float)(23 * a2);
+    if ( v31 )
+      sub_57CD30((float4 *)a3, &a2a, &a3a);
+    if ( v31 != 1u )
+    {
+      v25.field_0 = a2a.field_0 + 23.0f;
+      v25.field_4 = a2a.field_4;
+      sub_57CD70((float4 *)a3, &v25, &v23);
+    }
+
+    char v15 = 0;
+    unsigned int v32 = 0;
+    const unsigned int off = 24u * v31;
+    if ( byte_587000[off + 313272]
+      && a2a.field_0 + nox_read_f32(&byte_587000[off + 313276]) <= a3a.field_0
+      && a2a.field_0 + nox_read_f32(&byte_587000[off + 313280]) >= a3a.field_0
+      && a3a.field_0 >= v26
+      && a3a.field_0 <= v28
+      && a3a.field_4 >= v27
+      && a3a.field_4 <= v29 )
+    {
+      v15 = 1;
+      *(float2 *)a4 = a3a;
+      v32 = 1u;
+    }
+    if ( byte_587000[off + 313284]
+      && a2a.field_0 + nox_read_f32(&byte_587000[off + 313288]) <= v23.field_0
+      && a2a.field_0 + nox_read_f32(&byte_587000[off + 313292]) >= v23.field_0
+      && v23.field_0 >= v26
+      && v23.field_0 <= v28
+      && v23.field_4 >= v27
+      && v23.field_4 <= v29 )
+    {
+      ++v15;
+      *(float2 *)&a4[2u * v32] = v23;
+    }
+    if ( v15 == 2 )
+    {
+      const float dy1 = a3[1] - a3a.field_4;
+      const float dy2 = a3[1] - v23.field_4;
+      const float dx1 = a3[0] - a3a.field_0;
+      const float dx2 = a3[0] - v23.field_0;
+      if ( dy2 * dy2 + dx2 * dx2 < dy1 * dy1 + dx1 * dx1 )
+      {
+        const float v18 = a4[0];
+        const float v19 = a4[1];
+        a4[0] = a4[2];
+        a4[1] = a4[3];
+        a4[2] = v18;
+        a4[3] = v19;
+      }
+    }
+    return v15;
+  }
+#else
   int v5; // ebp
   char v6; // bl
   double v7; // st7
@@ -17818,6 +17963,7 @@ char __cdecl sub_57C9A0(int a1, int a2, float *a3, float *a4, char a5)
     }
   }
   return v15;
+#endif
 }
 
 //----- (0057CD30) --------------------------------------------------------

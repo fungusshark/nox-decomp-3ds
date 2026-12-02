@@ -51862,9 +51862,60 @@ int __cdecl sub_4E44F0(int a1)
   return result;
 }
 
+#ifdef __3DS__
+static inline int *nox_3ds_mark_dirty_all_slots(int a1, int mask)
+{
+  if ( nox_3ds_net_get_mode() == NOX_3DS_NET_MODE_LOOPBACK )
+  {
+    int *p31 = (int *)(a1 + 560 + 4 * 31);
+    *p31 = (*p31 & 0xFFFFF000) | mask;
+    return p31 + 1;
+  }
+  {
+    int *p = (int *)(a1 + 560);
+    int rem = 32;
+    do
+    {
+      *p = (*p & 0xFFFFF000) | mask;
+      ++p;
+      --rem;
+    }
+    while ( rem );
+    return p;
+  }
+}
+#endif
+
 //----- (004E4500) --------------------------------------------------------
 int *__cdecl sub_4E4500(int a1, int a2, int a3, int a4)
 {
+#ifdef __3DS__
+  const uint32_t pvs = *(const uint32_t *)(a1 + 148);
+  if ( nox_3ds_net_get_mode() == NOX_3DS_NET_MODE_LOOPBACK )
+  {
+    int *p31 = (int *)(a1 + 560 + 4 * 31);
+    int v6 = a4 ? (*p31 | a3) : (*p31 & ~a3);
+    if ( pvs & (1u << 31) )
+      v6 |= a2;
+    else if ( !(v6 & a3) )
+      v6 &= ~a2;
+    *p31 = v6;
+    return p31 + 1;
+  }
+  {
+    int *result = (int *)(a1 + 560);
+    for ( uint32_t slot = 0; slot < 32u; ++slot, ++result )
+    {
+      int v6 = a4 ? (*result | a3) : (*result & ~a3);
+      if ( pvs & (1u << slot) )
+        v6 |= a2;
+      else if ( !(v6 & a3) )
+        v6 &= ~a2;
+      *result = v6;
+    }
+    return result;
+  }
+#else
   int v4; // ecx
   int *result; // eax
   int v6; // edx
@@ -51891,6 +51942,7 @@ int *__cdecl sub_4E4500(int a1, int a2, int a3, int a4)
   }
   while ( v4 < 32 );
   return result;
+#endif
 }
 
 //----- (004E4560) --------------------------------------------------------
@@ -51899,9 +51951,11 @@ int __cdecl sub_4E4560(int a1, unsigned __int16 a2)
   int result; // eax
   int v3; // eax
   int v4; // eax
+#ifndef __3DS__
   int *v5; // eax
   int v6; // ecx
   int v7; // edx
+#endif
   int v8; // eax
 
   result = *(_DWORD *)(a1 + 556);
@@ -51919,6 +51973,9 @@ int __cdecl sub_4E4560(int a1, unsigned __int16 a2)
     {
       if ( v4 & 0x20400004 )
       {
+#ifdef __3DS__
+        (void)nox_3ds_mark_dirty_all_slots(a1, 0x20000);
+#else
         v5 = (int *)(a1 + 560);
         v6 = 32;
         do
@@ -51929,6 +51986,7 @@ int __cdecl sub_4E4560(int a1, unsigned __int16 a2)
           *(v5 - 1) = v7 & 0xFFFFF000 | 0x20000;
         }
         while ( v6 );
+#endif
       }
       else
       {
@@ -51953,8 +52011,10 @@ int *__cdecl sub_4E4670(int a1, int a2)
   int v2; // eax
   unsigned int v3; // eax
   int *result; // eax
+#ifndef __3DS__
   int v5; // ecx
   int v6; // edx
+#endif
   int v7; // eax
 
   sub_4E44F0(a1);
@@ -51966,6 +52026,9 @@ int *__cdecl sub_4E4670(int a1, int a2)
   *(_DWORD *)(a1 + 16) = v3;
   if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
   {
+#ifdef __3DS__
+    result = nox_3ds_mark_dirty_all_slots(a1, 0x40000);
+#else
     result = (int *)(a1 + 560);
     v5 = 32;
     do
@@ -51976,6 +52039,7 @@ int *__cdecl sub_4E4670(int a1, int a2)
       *(result - 1) = v6 & 0xFFFFF000 | 0x40000;
     }
     while ( v5 );
+#endif
   }
   else
   {
@@ -51989,9 +52053,11 @@ int *__cdecl sub_4E4670(int a1, int a2)
 //----- (004E46F0) --------------------------------------------------------
 void __cdecl sub_4E46F0(int a1, float a2)
 {
+#ifndef __3DS__
   int *v2; // eax
   int v3; // ecx
   int v4; // edx
+#endif
   int v5; // eax
 
   if ( *(float *)(a1 + 104) != a2 )
@@ -52000,6 +52066,9 @@ void __cdecl sub_4E46F0(int a1, float a2)
     *(float *)(a1 + 104) = a2;
     if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
     {
+#ifdef __3DS__
+      (void)nox_3ds_mark_dirty_all_slots(a1, 0x400000);
+#else
       v2 = (int *)(a1 + 560);
       v3 = 32;
       do
@@ -52010,6 +52079,7 @@ void __cdecl sub_4E46F0(int a1, float a2)
         *(v2 - 1) = v4 & 0xFFFFF000 | 0x400000;
       }
       while ( v3 );
+#endif
     }
     else
     {
@@ -52024,8 +52094,10 @@ void __cdecl sub_4E46F0(int a1, float a2)
 int *__cdecl sub_4E4780(int a1, int a2)
 {
   int *result; // eax
+#ifndef __3DS__
   int v3; // ecx
   int v4; // edx
+#endif
   int v5; // eax
 
   result = *(int **)(a1 + 20);
@@ -52037,6 +52109,9 @@ int *__cdecl sub_4E4780(int a1, int a2)
       sub_4E44F0(a1);
       if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
       {
+#ifdef __3DS__
+        result = nox_3ds_mark_dirty_all_slots(a1, 0x80000);
+#else
         result = (int *)(a1 + 560);
         v3 = 32;
         do
@@ -52047,6 +52122,7 @@ int *__cdecl sub_4E4780(int a1, int a2)
           *(result - 1) = v4 & 0xFFFFF000 | 0x80000;
         }
         while ( v3 );
+#endif
       }
       else
       {
@@ -52063,8 +52139,10 @@ int *__cdecl sub_4E4780(int a1, int a2)
 int *__cdecl sub_4E4800(int a1, int *a2)
 {
   int *result; // eax
+#ifndef __3DS__
   int v3; // ecx
   int v4; // edx
+#endif
   int v5; // eax
 
   result = a2;
@@ -52074,6 +52152,9 @@ int *__cdecl sub_4E4800(int a1, int *a2)
     sub_4E44F0(a1);
     if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
     {
+#ifdef __3DS__
+      result = nox_3ds_mark_dirty_all_slots(a1, 0x80000);
+#else
       result = (int *)(a1 + 560);
       v3 = 32;
       do
@@ -52084,6 +52165,7 @@ int *__cdecl sub_4E4800(int a1, int *a2)
         *(result - 1) = v4 & 0xFFFFF000 | 0x80000;
       }
       while ( v3 );
+#endif
     }
     else
     {
@@ -52099,14 +52181,19 @@ int *__cdecl sub_4E4800(int a1, int *a2)
 int *__cdecl sub_4E4880(int a1, int a2)
 {
   int *result; // eax
+#ifndef __3DS__
   int v3; // ecx
   int v4; // edx
+#endif
   int v5; // eax
 
   sub_4E44F0(a1);
   *(_DWORD *)(a1 + 132) = a2;
   if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
   {
+#ifdef __3DS__
+    result = nox_3ds_mark_dirty_all_slots(a1, 0x10000);
+#else
     result = (int *)(a1 + 560);
     v3 = 32;
     do
@@ -52117,6 +52204,7 @@ int *__cdecl sub_4E4880(int a1, int a2)
       *(result - 1) = v4 & 0xFFFFF000 | 0x10000;
     }
     while ( v3 );
+#endif
   }
   else
   {
@@ -52132,8 +52220,10 @@ int *__cdecl sub_4E48F0(int a1, int a2)
 {
   char v2; // cl
   int *result; // eax
+#ifndef __3DS__
   int v4; // ecx
   int v5; // edx
+#endif
   int v6; // eax
 
   sub_4E44F0(a1);
@@ -52143,6 +52233,9 @@ int *__cdecl sub_4E48F0(int a1, int a2)
     sub_56F7D0(*(_DWORD *)(*(_DWORD *)(*(_DWORD *)(a1 + 748) + 276) + 4612), a2);
   if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
   {
+#ifdef __3DS__
+    result = nox_3ds_mark_dirty_all_slots(a1, 0x800000);
+#else
     result = (int *)(a1 + 560);
     v4 = 32;
     do
@@ -52153,6 +52246,7 @@ int *__cdecl sub_4E48F0(int a1, int a2)
       *(result - 1) = 0x800000 | v5 & 0xFFFFF000;
     }
     while ( v4 );
+#endif
   }
   else
   {
@@ -52170,8 +52264,10 @@ int *__cdecl sub_4E4990(int a1, int *a2)
   int v3; // edx
   int *result; // eax
   int v5; // ecx
+#ifndef __3DS__
   int v6; // ecx
   int v7; // edx
+#endif
   int v8; // eax
 
   v2 = *(_DWORD *)(a1 + 8);
@@ -52203,6 +52299,9 @@ LABEL_19:
       qmemcpy(*(void **)(a1 + 692), a2, 0x14u);
       if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
       {
+#ifdef __3DS__
+        result = nox_3ds_mark_dirty_all_slots(a1, 0x2000000);
+#else
         result = (int *)(a1 + 560);
         v6 = 32;
         do
@@ -52213,6 +52312,7 @@ LABEL_19:
           *(result - 1) = v7 & 0xFFFFF000 | 0x2000000;
         }
         while ( v6 );
+#endif
       }
       else
       {
@@ -52242,8 +52342,10 @@ int *__cdecl sub_4E4A90(int a1, unsigned __int8 a2, int a3)
   int v3; // edi
   int v4; // eax
   int *result; // eax
+#ifndef __3DS__
   int v6; // ecx
   int v7; // edx
+#endif
   int v8; // eax
 
   v3 = *(_DWORD *)(a1 + 748);
@@ -52253,6 +52355,9 @@ int *__cdecl sub_4E4A90(int a1, unsigned __int8 a2, int a3)
   *(_BYTE *)(v4 + 2) = *(_BYTE *)(a3 + 2);
   if ( *(_DWORD *)(a1 + 8) & 0x20400004 )
   {
+#ifdef __3DS__
+    result = nox_3ds_mark_dirty_all_slots(a1, 0x4000000);
+#else
     result = (int *)(a1 + 560);
     v6 = 32;
     do
@@ -52263,6 +52368,7 @@ int *__cdecl sub_4E4A90(int a1, unsigned __int8 a2, int a3)
       *(result - 1) = v7 & 0xFFFFF000 | 0x4000000;
     }
     while ( v6 );
+#endif
   }
   else
   {
@@ -52279,8 +52385,10 @@ int *__cdecl sub_4E4B20(int a1, int a2, int a3)
   int v4; // ecx
   int v5; // ecx
   int *result; // eax
+#ifndef __3DS__
   int v7; // ecx
   int v8; // edx
+#endif
 
   v3 = *(_DWORD *)(a1 + 748);
   sub_4E44F0(a1);
@@ -52307,6 +52415,9 @@ int *__cdecl sub_4E4B20(int a1, int a2, int a3)
 LABEL_9:
   if ( !(*(_DWORD *)(a1 + 8) & 0x20400004) )
     return sub_4E4500(a1, 0x4000000, 1024, 1);
+#ifdef __3DS__
+  result = nox_3ds_mark_dirty_all_slots(a1, 0x4000000);
+#else
   result = (int *)(a1 + 560);
   v7 = 32;
   do
@@ -52317,6 +52428,7 @@ LABEL_9:
     *(result - 1) = v8 & 0xFFFFF000 | 0x4000000;
   }
   while ( v7 );
+#endif
   return result;
 }
 

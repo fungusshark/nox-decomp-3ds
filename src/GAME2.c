@@ -32176,6 +32176,142 @@ void __cdecl sub_476850(int a1, unsigned __int8 *a2)
 //----- (00476AE0) --------------------------------------------------------
 int (__cdecl *__cdecl sub_476AE0(int a1, unsigned __int8 *a2))(int *a1, int a2)
 {
+#ifdef __3DS__
+  unsigned __int8 *v2 = a2;
+  int (__cdecl *result)(int *, int) = (int (__cdecl *)(int *, int))*((_DWORD *)a2 + 75);
+  int v4;
+
+  if ( result == sub_4BCC20 )
+  {
+    if ( (*((_DWORD *)a2 + 28) & 0x40000) && !(*((_DWORD *)a2 + 30) & 0x1000000) )
+      return result;
+    v4 = *(_DWORD *)(*((_DWORD *)a2 + 76) + 4);
+  }
+  else
+  {
+    v4 = *(_DWORD *)(*(_DWORD *)(*((_DWORD *)a2 + 76) + 4) + 4 * *((_DWORD *)a2 + 77));
+  }
+
+  result = (int (__cdecl *)(int *, int))(*(int (__cdecl **)(_DWORD))&byte_5D4594[3799492])(v4);
+  if ( result )
+  {
+    const int use_direct_copy = (*(_DWORD *)&byte_5D4594[3799624] == 1) || !*(_DWORD *)&byte_587000[154956];
+    const int w = *(_DWORD *)result;
+    const int h = *((_DWORD *)result + 1);
+    const int x = *((_DWORD *)result + 2) + *((_DWORD *)v2 + 3) - *v2;
+    const _BYTE *rle_start = (const _BYTE *)result + 17;
+    const int y = *((_DWORD *)result + 3)
+                + *((_DWORD *)v2 + 4)
+                - *((__int16 *)v2 + 53)
+                - *((__int16 *)v2 + 52)
+                - v2[1];
+    const int clip_x0 = *(const int *)&byte_5D4594[3798820];
+    const int clip_w  = *(const int *)&byte_5D4594[3798800];
+    int clip_y0       = *(const int *)&byte_5D4594[3798824];
+    const int clip_h  = *(const int *)&byte_5D4594[3798808];
+
+    result = (int (__cdecl *)(int *, int))y;
+    if ( x < clip_x0 || x + w >= clip_x0 + clip_w || y < clip_y0 || y + h >= clip_y0 + clip_h )
+    {
+      *((_DWORD *)v2 + 86) = 0;
+    }
+    else
+    {
+      int frame_id = *(const int *)&byte_587000[154948];
+      if ( frame_id <= 0 )
+      {
+        *((_DWORD *)v2 + 86) = 0;
+        clip_y0 = *(const int *)&byte_5D4594[3798824];
+        frame_id = *(const int *)&byte_587000[154948];
+      }
+      if ( frame_id - *((int *)v2 + 86) > 1 || frame_id <= 0 )
+      {
+        const unsigned int ring_end  = *(const unsigned int *)&byte_5D4594[3798844];
+        const unsigned int ring_base = *(const unsigned int *)&byte_5D4594[3798796];
+        const unsigned int ring_span = ring_end - ring_base;
+        const unsigned int pitch     = *(const unsigned int *)&byte_5D4594[3798804];
+        const int off_y = y + *(const int *)&byte_5D4594[3798840] - clip_y0;
+        const int off_x = x + *(const int *)&byte_5D4594[3798836] - clip_x0;
+        unsigned int row_dst = ring_base + pitch * (unsigned int)off_y + (unsigned int)(2 * off_x);
+        const _BYTE *v12 = rle_start;
+
+        if ( row_dst >= ring_end )
+          row_dst -= ring_span;
+
+        result = (int (__cdecl *)(int *, int))(h - 1);
+        if ( h )
+        {
+          int rows_left = h;
+          do
+          {
+            unsigned int dst_cur = row_dst;
+            int rem_w = w;
+            if ( rem_w > 0 )
+            {
+              do
+              {
+                const int run_px = (unsigned __int8)v12[1];
+                const int op = (*v12 & 0xF) - 1;
+                const unsigned int run_bytes = (unsigned int)(2 * run_px);
+                v12 += 2;
+                if ( op )
+                {
+                  if ( op == 1 )
+                  {
+                    if ( dst_cur >= ring_end || dst_cur + run_bytes < ring_end )
+                    {
+                      if ( use_direct_copy )
+                        memcpy((void *)(uintptr_t)dst_cur, v12, run_bytes);
+                      else
+                        sub_476DA0((unsigned int *)(uintptr_t)dst_cur, (_DWORD *)v12, run_bytes);
+                      v12 += run_bytes;
+                      dst_cur += run_bytes;
+                    }
+                    else
+                    {
+                      const unsigned int first_bytes = ring_end - dst_cur;
+                      const unsigned int wrap_bytes  = run_bytes - first_bytes;
+                      if ( use_direct_copy )
+                      {
+                        memcpy((void *)(uintptr_t)dst_cur, v12, first_bytes);
+                        memcpy((void *)(uintptr_t)ring_base, v12 + first_bytes, wrap_bytes);
+                      }
+                      else
+                      {
+                        sub_476DA0((unsigned int *)(uintptr_t)dst_cur, (_DWORD *)v12, first_bytes);
+                        sub_476DA0((unsigned int *)(uintptr_t)ring_base, (_DWORD *)(v12 + first_bytes), wrap_bytes);
+                      }
+                      v12 += run_bytes;
+                      dst_cur = ring_base + wrap_bytes;
+                    }
+                  }
+                }
+                else
+                {
+                  dst_cur += run_bytes;
+                  if ( dst_cur >= ring_end )
+                    dst_cur -= ring_span;
+                }
+                rem_w -= run_px;
+              }
+              while ( rem_w > 0 );
+            }
+            row_dst += pitch;
+            if ( row_dst >= ring_end )
+              row_dst -= ring_span;
+            result = (int (__cdecl *)(int *, int))--rows_left;
+          }
+          while ( rows_left );
+        }
+      }
+      else
+      {
+        *((_DWORD *)v2 + 86) = frame_id;
+      }
+    }
+  }
+  return result;
+#else
   unsigned __int8 *v2; // ebx
   int (__cdecl *result)(int *, int); // eax
   int v4; // eax
@@ -32343,11 +32479,22 @@ int (__cdecl *__cdecl sub_476AE0(int a1, unsigned __int8 *a2))(int *a1, int a2)
     }
   }
   return result;
+#endif
 }
 
 //----- (00476D70) --------------------------------------------------------
 __int16 __cdecl sub_476D70(_DWORD *a1, int *a2, unsigned int a3)
 {
+#ifdef __3DS__
+  const size_t bytes = (size_t)(a3 & ~3u) + ((a3 & 3u) ? 2u : 0u);
+  __int16 ret = 0;
+  if ( bytes )
+  {
+    memcpy(&ret, (const char *)a2 + bytes - 2, 2);
+    memcpy(a1, a2, bytes);
+  }
+  return ret;
+#else
   _DWORD *v3; // edi
   signed int v4; // ecx
   int *v5; // esi
@@ -32373,6 +32520,7 @@ __int16 __cdecl sub_476D70(_DWORD *a1, int *a2, unsigned int a3)
     *(_WORD *)v3 = *(_WORD *)v5;
   }
   return v6;
+#endif
 }
 
 //----- (00476DA0) --------------------------------------------------------
@@ -39020,9 +39168,215 @@ LABEL_7:
 }
 #endif
 
+#ifdef __3DS__
+/* Exact 2-pixel 32-bit SWAR saturated-bright helper for dynamic light in [63422..65535]:
+ * computes max(c5 - 1, 0) on all 6 RGB555 channels in parallel while clearing bit 15. */
+static inline uint32_t nox_3ds_swar_sat_bright2(uint32_t src_pair)
+{
+  uint32_t p = src_pair & 0x7FFF7FFFu;
+  uint32_t nz = p | (p >> 1);
+  nz |= (nz >> 2);
+  nz = (nz | (p >> 4)) & 0x04210421u;
+  return p - nz;
+}
+
+static inline uint16_t nox_3ds_swar_sat_bright1(uint16_t px)
+{
+  uint32_t p = (uint32_t)px & 0x7FFFu;
+  uint32_t nz = p | (p >> 1);
+  nz |= (nz >> 2);
+  nz = (nz | (p >> 4)) & 0x0421u;
+  return (uint16_t)(p - nz);
+}
+#endif
+
 //----- (00480860) --------------------------------------------------------
 void __cdecl sub_480860(WORD *a1, WORD *a2, int a3, int *a4, int *a5)
 {
+#ifdef __3DS__
+  if ( a3 <= 0 )
+    return;
+
+  uint32_t r = (uint32_t)a4[0];
+  uint32_t g = (uint32_t)a4[1];
+  uint32_t b = (uint32_t)a4[2];
+  const uint32_t dr = (uint32_t)a5[0];
+  const uint32_t dg = (uint32_t)a5[1];
+  const uint32_t db = (uint32_t)a5[2];
+
+  if ( *(_DWORD *)&byte_5D4594[3799624] == 1 )
+  {
+    const int64_t span_m1 = (int64_t)(a3 - 1);
+    const int64_t r0_s = (int64_t)(int32_t)r;
+    const int64_t g0_s = (int64_t)(int32_t)g;
+    const int64_t b0_s = (int64_t)(int32_t)b;
+    const int64_t r_end = r0_s + span_m1 * (int64_t)(int32_t)dr;
+    const int64_t g_end = g0_s + span_m1 * (int64_t)(int32_t)dg;
+    const int64_t b_end = b0_s + span_m1 * (int64_t)(int32_t)db;
+
+    /* Fast path 1: Pitch-black span (all channels <= 2114 -> exact 0x0000) */
+    if ( (uint64_t)r0_s <= 2114u && (uint64_t)g0_s <= 2114u && (uint64_t)b0_s <= 2114u
+      && (uint64_t)r_end <= 2114u && (uint64_t)g_end <= 2114u && (uint64_t)b_end <= 2114u )
+    {
+      memset(a1, 0, (size_t)a3 * sizeof(WORD));
+      a4[0] = (int)(r + (uint32_t)a3 * dr);
+      a4[1] = (int)(g + (uint32_t)a3 * dg);
+      a4[2] = (int)(b + (uint32_t)a3 * db);
+      return;
+    }
+
+    /* Fast path 2: Saturated max dynamic light [63422..65535] -> 2-pixel SWAR max(c5 - 1, 0) */
+    if ( (uint64_t)(r0_s - 63422) <= (65535u - 63422u)
+      && (uint64_t)(g0_s - 63422) <= (65535u - 63422u)
+      && (uint64_t)(b0_s - 63422) <= (65535u - 63422u)
+      && (uint64_t)(r_end - 63422) <= (65535u - 63422u)
+      && (uint64_t)(g_end - 63422) <= (65535u - 63422u)
+      && (uint64_t)(b_end - 63422) <= (65535u - 63422u) )
+    {
+      int n = a3;
+      const uint8_t *src = (const uint8_t *)a2;
+      WORD *dst = a1;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        *dst++ = nox_3ds_swar_sat_bright1(nox_read_u16(src));
+        src += 2;
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        *(uint32_t *)dst = nox_3ds_swar_sat_bright2(nox_read_u32(src));
+        dst += 2;
+        src += 4;
+        n -= 2;
+      }
+      if ( n > 0 )
+        *dst = nox_3ds_swar_sat_bright1(nox_read_u16(src));
+
+      a4[0] = (int)(r + (uint32_t)a3 * dr);
+      a4[1] = (int)(g + (uint32_t)a3 * dg);
+      a4[2] = (int)(b + (uint32_t)a3 * db);
+      return;
+    }
+
+    /* Fast path 3: Identity fullbright [65536..67649] -> 2-pixel copy clearing bit 15 */
+    if ( (uint64_t)(r0_s - 65536) <= (67649u - 65536u)
+      && (uint64_t)(g0_s - 65536) <= (67649u - 65536u)
+      && (uint64_t)(b0_s - 65536) <= (67649u - 65536u)
+      && (uint64_t)(r_end - 65536) <= (67649u - 65536u)
+      && (uint64_t)(g_end - 65536) <= (67649u - 65536u)
+      && (uint64_t)(b_end - 65536) <= (67649u - 65536u) )
+    {
+      int n = a3;
+      const uint8_t *src = (const uint8_t *)a2;
+      WORD *dst = a1;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        *dst++ = (WORD)(nox_read_u16(src) & 0x7FFFu);
+        src += 2;
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        *(uint32_t *)dst = nox_read_u32(src) & 0x7FFF7FFFu;
+        dst += 2;
+        src += 4;
+        n -= 2;
+      }
+      if ( n > 0 )
+        *dst = (WORD)(nox_read_u16(src) & 0x7FFFu);
+
+      a4[0] = (int)(r + (uint32_t)a3 * dr);
+      a4[1] = (int)(g + (uint32_t)a3 * dg);
+      a4[2] = (int)(b + (uint32_t)a3 * db);
+      return;
+    }
+
+    /* General RGB555 Gouraud: zero LUT loads, register accumulators, 4-byte aligned dst writes */
+    {
+      int n = a3;
+      const uint8_t *src = (const uint8_t *)a2;
+      WORD *dst = a1;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        const uint32_t px = nox_read_u16(src);
+        *dst++ = (WORD)((((r * (px & 0x7C00u)) >> 16) & 0x7C00u)
+                      | (((g * (px & 0x03E0u)) >> 16) & 0x03E0u)
+                      | (((b * (px & 0x001Fu)) >> 16) & 0x001Fu));
+        r += dr;
+        g += dg;
+        b += db;
+        src += 2;
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        const uint32_t src_pair = nox_read_u32(src);
+        const uint32_t px0 = src_pair & 0xFFFFu;
+        const uint32_t px1 = src_pair >> 16;
+        const uint32_t out0 = (((r * (px0 & 0x7C00u)) >> 16) & 0x7C00u)
+                            | (((g * (px0 & 0x03E0u)) >> 16) & 0x03E0u)
+                            | (((b * (px0 & 0x001Fu)) >> 16) & 0x001Fu);
+        r += dr;
+        g += dg;
+        b += db;
+        const uint32_t out1 = (((r * (px1 & 0x7C00u)) >> 16) & 0x7C00u)
+                            | (((g * (px1 & 0x03E0u)) >> 16) & 0x03E0u)
+                            | (((b * (px1 & 0x001Fu)) >> 16) & 0x001Fu);
+        r += dr;
+        g += dg;
+        b += db;
+        *(uint32_t *)dst = out0 | (out1 << 16);
+        dst += 2;
+        src += 4;
+        n -= 2;
+      }
+      if ( n > 0 )
+      {
+        const uint32_t px = nox_read_u16(src);
+        *dst = (WORD)((((r * (px & 0x7C00u)) >> 16) & 0x7C00u)
+                    | (((g * (px & 0x03E0u)) >> 16) & 0x03E0u)
+                    | (((b * (px & 0x001Fu)) >> 16) & 0x001Fu));
+        r += dr;
+        g += dg;
+        b += db;
+      }
+      a4[0] = (int)r;
+      a4[1] = (int)g;
+      a4[2] = (int)b;
+      return;
+    }
+  }
+
+  /* Generic non-RGB555 fallback with hoisted accumulators */
+  {
+    const WORD * const lut_g = *(const WORD * const *)&byte_5D4594[3804656];
+    const WORD * const lut_b = *(const WORD * const *)&byte_5D4594[3804664];
+    const WORD * const lut_r = *(const WORD * const *)&byte_5D4594[3804672];
+    const uint32_t mask_r  = *(const WORD *)&byte_5D4594[3804364];
+    const uint32_t mask_g  = *(const WORD *)&byte_5D4594[3804368];
+    const uint32_t mask_b  = *(const WORD *)&byte_5D4594[3804372];
+    const uint32_t shift_r = *(const WORD *)&byte_5D4594[3804376];
+    const uint32_t shift_g = *(const WORD *)&byte_5D4594[3804380];
+    const uint32_t shift_b = *(const WORD *)&byte_5D4594[3804384];
+    const uint8_t *src = (const uint8_t *)a2;
+    int n = a3;
+    do
+    {
+      const uint32_t px = nox_read_u16(src);
+      *a1++ = (WORD)(lut_b[((b * ((px & mask_b) << shift_b)) >> 16) & 0xFFu]
+                   | lut_g[((g * ((px & mask_g) >> shift_g)) >> 16) & 0xFFu]
+                   | lut_r[((r * ((px & mask_r) >> shift_r)) >> 16) & 0xFFu]);
+      r += dr;
+      g += dg;
+      b += db;
+      src += 2;
+    }
+    while ( --n > 0 );
+    a4[0] = (int)r;
+    a4[1] = (int)g;
+    a4[2] = (int)b;
+  }
+#else
   WORD *dword_975384 = *(_DWORD *)&byte_5D4594[3804656];
   WORD *dword_97538C = *(_DWORD *)&byte_5D4594[3804664];
   WORD *dword_975394 = *(_DWORD *)&byte_5D4594[3804672];
@@ -39045,6 +39399,7 @@ void __cdecl sub_480860(WORD *a1, WORD *a2, int a3, int *a4, int *a5)
     ++a2;
     --a3;
   }
+#endif
 }
 
 //----- (00480950) --------------------------------------------------------
@@ -39437,6 +39792,314 @@ int __cdecl sub_480950(int *a1, int *a2, int a3, int a4, int a5)
 //v3
 void __cdecl sub_480BE0(_DWORD *a1, int *a2, int a3, int a4, int a5)
 {
+#ifdef __3DS__
+  BYTE * const x1 = *(_BYTE * const *)&byte_5D4594[3798844];
+  BYTE * const x2 = *(_BYTE * const *)&byte_5D4594[3798796];
+  _BYTE *v6 = (_BYTE *)(*(_DWORD *)&byte_5D4594[3798804]
+                      * (*(_DWORD *)&byte_5D4594[3798840] + a1[1] - *(_DWORD *)&byte_5D4594[3798824])
+                      + (uintptr_t)x2
+                      + 2 * (*(_DWORD *)&byte_5D4594[3798836] + *a1 - *(_DWORD *)&byte_5D4594[3798820]));
+  if ( v6 >= x1 )
+    v6 += x2 - x1;
+
+  if ( byte_5D4594[2650637] & 8 )
+  {
+    void * const copy_fn = *(void * const *)&byte_5D4594[3807160];
+    if ( (uintptr_t)&v6[2 * a4] < (uintptr_t)x1 )
+    {
+      if ( copy_fn == (void *)memcpy )
+        memcpy((void *)(uintptr_t)a5, v6, (size_t)(2 * a4));
+      else
+        ((int (__cdecl *)(_DWORD, _DWORD, _DWORD))copy_fn)(a5, (_DWORD)(uintptr_t)v6, 2 * a4);
+    }
+    else
+    {
+      const int v7 = (int)(x1 - v6);
+      if ( copy_fn == (void *)memcpy )
+      {
+        memcpy((void *)(uintptr_t)a5, v6, (size_t)v7);
+        memcpy((void *)(uintptr_t)(a5 + v7), x2, (size_t)(2 * a4 - v7));
+      }
+      else
+      {
+        ((void (__cdecl *)(_DWORD, _DWORD, _DWORD))copy_fn)(a5, (_DWORD)(uintptr_t)v6, v7);
+        ((int (__cdecl *)(_DWORD, _DWORD, _DWORD))copy_fn)(a5 + v7, (_DWORD)(uintptr_t)x2, 2 * a4 - v7);
+      }
+    }
+    return;
+  }
+
+  {
+    const int * const div22_lut = (const int *)&byte_5D4594[2615304];
+    const uint8_t * const grid_base = (const uint8_t *)&byte_5D4594[2598288];
+    int cell_x = *a2;
+    const int orig_cell_x = cell_x;
+    const int v9 = (int)*a1 - 23 * cell_x - *(const int *)&byte_5D4594[2650676];
+    const int v21 = 12 * a3;
+    int v10 = v21 + 280 * cell_x;
+
+    uint32_t v11 = *(const uint32_t *)&grid_base[v10];
+    uint32_t v12 = *(const uint32_t *)&grid_base[v10 + 4];
+    uint32_t v13 = *(const uint32_t *)&grid_base[v10 + 8];
+
+    uint32_t v22 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 280] - (int)v11) >> 8];
+    uint32_t v23 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 284] - (int)v12) >> 8];
+    uint32_t v24 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 288] - (int)v13) >> 8];
+    int v25;
+
+    if ( v9 <= 0 )
+    {
+      v25 = 23;
+    }
+    else
+    {
+      v11 += (uint32_t)v9 * v22;
+      v12 += (uint32_t)v9 * v23;
+      v13 += (uint32_t)v9 * v24;
+      v25 = 23 - v9;
+    }
+
+    if ( v25 > a4 )
+      v25 = a4;
+
+    {
+      const WORD * const ring_end  = (const WORD *)x1;
+      const WORD * const ring_base = (const WORD *)x2;
+      const WORD *src16 = (const WORD *)v6;
+      WORD *dst16       = (WORD *)(uintptr_t)a5;
+
+      while ( 1 )
+      {
+        int v26 = v25;
+
+        while ( v26 )
+        {
+          if ( src16 >= ring_end )
+            src16 = ring_base;
+
+          {
+            int n = v26;
+            const int to_end = (int)(ring_end - src16);
+            if ( n > to_end )
+              n = to_end;
+
+            if ( n <= 0 )
+            {
+              src16 = ring_base;
+              continue;
+            }
+
+            v26 -= n;
+
+            {
+              const int64_t nm1 = (int64_t)(n - 1);
+              const int64_t s11 = (int64_t)(int32_t)v11;
+              const int64_t s12 = (int64_t)(int32_t)v12;
+              const int64_t s13 = (int64_t)(int32_t)v13;
+              const int64_t e11 = s11 + nm1 * (int64_t)(int32_t)v22;
+              const int64_t e12 = s12 + nm1 * (int64_t)(int32_t)v23;
+              const int64_t e13 = s13 + nm1 * (int64_t)(int32_t)v24;
+
+              /* 1. Uniform / dark unlit sub-span (all channels <= 2114 -> exact 0x0000) */
+              if ( (uint64_t)s11 <= 2114u && (uint64_t)s12 <= 2114u && (uint64_t)s13 <= 2114u
+                && (uint64_t)e11 <= 2114u && (uint64_t)e12 <= 2114u && (uint64_t)e13 <= 2114u )
+              {
+                int rem = n;
+                src16 += n;
+                if ( ((uintptr_t)dst16 & 2u) != 0 )
+                {
+                  *dst16++ = 0;
+                  --rem;
+                }
+                while ( rem >= 2 )
+                {
+                  *(uint32_t *)dst16 = 0;
+                  dst16 += 2;
+                  rem -= 2;
+                }
+                if ( rem > 0 )
+                  *dst16++ = 0;
+
+                v11 += (uint32_t)n * v22;
+                v12 += (uint32_t)n * v23;
+                v13 += (uint32_t)n * v24;
+              }
+              /* 2. Saturated max dynamic light [63422..65535] -> 2-pixel SWAR max(c5 - 1, 0) */
+              else if ( (uint64_t)(s11 - 63422) <= (65535u - 63422u)
+                     && (uint64_t)(s12 - 63422) <= (65535u - 63422u)
+                     && (uint64_t)(s13 - 63422) <= (65535u - 63422u)
+                     && (uint64_t)(e11 - 63422) <= (65535u - 63422u)
+                     && (uint64_t)(e12 - 63422) <= (65535u - 63422u)
+                     && (uint64_t)(e13 - 63422) <= (65535u - 63422u) )
+              {
+                int rem = n;
+                if ( ((uintptr_t)dst16 & 2u) != 0 )
+                {
+                  *dst16++ = nox_3ds_swar_sat_bright1(*src16++);
+                  --rem;
+                }
+                while ( rem >= 2 )
+                {
+                  *(uint32_t *)dst16 = nox_3ds_swar_sat_bright2(nox_read_u32(src16));
+                  dst16 += 2;
+                  src16 += 2;
+                  rem -= 2;
+                }
+                if ( rem > 0 )
+                  *dst16++ = nox_3ds_swar_sat_bright1(*src16++);
+
+                v11 += (uint32_t)n * v22;
+                v12 += (uint32_t)n * v23;
+                v13 += (uint32_t)n * v24;
+              }
+              /* 3. Identity fullbright [65536..67649] -> 2-pixel copy clearing bit 15 */
+              else if ( (uint64_t)(s11 - 65536) <= (67649u - 65536u)
+                     && (uint64_t)(s12 - 65536) <= (67649u - 65536u)
+                     && (uint64_t)(s13 - 65536) <= (67649u - 65536u)
+                     && (uint64_t)(e11 - 65536) <= (67649u - 65536u)
+                     && (uint64_t)(e12 - 65536) <= (67649u - 65536u)
+                     && (uint64_t)(e13 - 65536) <= (67649u - 65536u) )
+              {
+                int rem = n;
+                if ( ((uintptr_t)dst16 & 2u) != 0 )
+                {
+                  *dst16++ = (WORD)(*src16++ & 0x7FFFu);
+                  --rem;
+                }
+                while ( rem >= 2 )
+                {
+                  *(uint32_t *)dst16 = nox_read_u32(src16) & 0x7FFF7FFFu;
+                  dst16 += 2;
+                  src16 += 2;
+                  rem -= 2;
+                }
+                if ( rem > 0 )
+                  *dst16++ = (WORD)(*src16++ & 0x7FFFu);
+
+                v11 += (uint32_t)n * v22;
+                v12 += (uint32_t)n * v23;
+                v13 += (uint32_t)n * v24;
+              }
+              /* 4. Monochrome Gouraud fast-path (single L/dL accumulator, 2-pixel unrolled) */
+              else if ( v11 == v12 && v12 == v13 && v22 == v23 && v23 == v24 )
+              {
+                uint32_t L = v11;
+                const uint32_t dL = v22;
+                int rem = n;
+                if ( ((uintptr_t)dst16 & 2u) != 0 )
+                {
+                  const uint32_t x = *src16++;
+                  *dst16++ = (WORD)(((L * (x & 0x001Fu)) >> 16)
+                                  | (((L * (x & 0x03E0u)) >> 16) & 0x03E0u)
+                                  | (((L * (x & 0x7C00u)) >> 16) & 0x7C00u));
+                  L += dL;
+                  --rem;
+                }
+                while ( rem >= 2 )
+                {
+                  const uint32_t src_pair = nox_read_u32(src16);
+                  const uint32_t x0 = src_pair & 0xFFFFu;
+                  const uint32_t x1_px = src_pair >> 16;
+                  const uint32_t out0 = (uint16_t)(((L * (x0 & 0x001Fu)) >> 16)
+                                                 | (((L * (x0 & 0x03E0u)) >> 16) & 0x03E0u)
+                                                 | (((L * (x0 & 0x7C00u)) >> 16) & 0x7C00u));
+                  L += dL;
+                  const uint32_t out1 = (uint16_t)(((L * (x1_px & 0x001Fu)) >> 16)
+                                                 | (((L * (x1_px & 0x03E0u)) >> 16) & 0x03E0u)
+                                                 | (((L * (x1_px & 0x7C00u)) >> 16) & 0x7C00u));
+                  L += dL;
+                  *(uint32_t *)dst16 = out0 | (out1 << 16);
+                  dst16 += 2;
+                  src16 += 2;
+                  rem -= 2;
+                }
+                if ( rem > 0 )
+                {
+                  const uint32_t x = *src16++;
+                  *dst16++ = (WORD)(((L * (x & 0x001Fu)) >> 16)
+                                  | (((L * (x & 0x03E0u)) >> 16) & 0x03E0u)
+                                  | (((L * (x & 0x7C00u)) >> 16) & 0x7C00u));
+                  L += dL;
+                }
+                v11 = v12 = v13 = L;
+              }
+              /* 5. General RGB Gouraud (local register accumulators, 2-pixel unrolled) */
+              else
+              {
+                int rem = n;
+                if ( ((uintptr_t)dst16 & 2u) != 0 )
+                {
+                  const uint32_t x = *src16++;
+                  *dst16++ = (WORD)(((v13 * (x & 0x001Fu)) >> 16)
+                                  | (((v12 * (x & 0x03E0u)) >> 16) & 0x03E0u)
+                                  | (((v11 * (x & 0x7C00u)) >> 16) & 0x7C00u));
+                  v11 += v22;
+                  v12 += v23;
+                  v13 += v24;
+                  --rem;
+                }
+                while ( rem >= 2 )
+                {
+                  const uint32_t src_pair = nox_read_u32(src16);
+                  const uint32_t x0 = src_pair & 0xFFFFu;
+                  const uint32_t x1_px = src_pair >> 16;
+                  const uint32_t out0 = (uint16_t)(((v13 * (x0 & 0x001Fu)) >> 16)
+                                                 | (((v12 * (x0 & 0x03E0u)) >> 16) & 0x03E0u)
+                                                 | (((v11 * (x0 & 0x7C00u)) >> 16) & 0x7C00u));
+                  v11 += v22;
+                  v12 += v23;
+                  v13 += v24;
+                  const uint32_t out1 = (uint16_t)(((v13 * (x1_px & 0x001Fu)) >> 16)
+                                                 | (((v12 * (x1_px & 0x03E0u)) >> 16) & 0x03E0u)
+                                                 | (((v11 * (x1_px & 0x7C00u)) >> 16) & 0x7C00u));
+                  v11 += v22;
+                  v12 += v23;
+                  v13 += v24;
+                  *(uint32_t *)dst16 = out0 | (out1 << 16);
+                  dst16 += 2;
+                  src16 += 2;
+                  rem -= 2;
+                }
+                if ( rem > 0 )
+                {
+                  const uint32_t x = *src16++;
+                  *dst16++ = (WORD)(((v13 * (x & 0x001Fu)) >> 16)
+                                  | (((v12 * (x & 0x03E0u)) >> 16) & 0x03E0u)
+                                  | (((v11 * (x & 0x7C00u)) >> 16) & 0x7C00u));
+                  v11 += v22;
+                  v12 += v23;
+                  v13 += v24;
+                }
+              }
+            }
+          }
+
+          if ( src16 >= ring_end )
+            src16 = ring_base;
+        }
+
+        a4 -= v25;
+        if ( a4 <= 0 )
+          break;
+
+        v25 = (a4 < 23) ? a4 : 23;
+        ++cell_x;
+        v10 = v21 + 280 * cell_x;
+
+        v11 = *(const uint32_t *)&grid_base[v10];
+        v12 = *(const uint32_t *)&grid_base[v10 + 4];
+        v13 = *(const uint32_t *)&grid_base[v10 + 8];
+
+        v22 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 280] - (int)v11) >> 8];
+        v23 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 284] - (int)v12) >> 8];
+        v24 = (uint32_t)div22_lut[(*(const int *)&grid_base[v10 + 288] - (int)v13) >> 8];
+      }
+
+      if ( cell_x != orig_cell_x )
+        *a2 = cell_x;
+    }
+  }
+#else
   _BYTE *v6; // ebp
   int v7; // edi
   int v9; // ecx
@@ -39584,6 +40247,7 @@ void __cdecl sub_480BE0(_DWORD *a1, int *a2, int a3, int a4, int a5)
       }
     }
   }
+#endif
 }
 
 
@@ -39785,6 +40449,129 @@ int *__cdecl sub_480EF0(int a1, int a2, int a3, int *a4, int *a5, int a6, int a7
                 result = (int *)(v41 - 1);
                 if ( v41 )
                 {
+#ifdef __3DS__
+                  const int no_interlace = *(_DWORD *)&byte_587000[80820];
+                  const int dst_pitch = *(const int *)&byte_5D4594[3801808];
+                  const int direct_gouraud = (v42 == (void (__cdecl *)(char *, char *, int, int *, int *))sub_480860);
+                  v56 = v41;
+                  while ( 1 )
+                  {
+                    v32 = 0;
+                    v54 = 0;
+                    v55 = 0;
+                    if ( no_interlace || !(v45.field_4 & 1) )
+                    {
+                      if ( v10 <= 0 )
+                      {
+                        v35 = a1;
+                      }
+                      else
+                      {
+                        do
+                        {
+                          v35 = *v16;
+                          v59 = v16[1];
+                          v16 += 2;
+                          LOBYTE(a1) = v35;
+                          if ( v35 == 2 )
+                            v16 += 2 * v59;
+                          v32 += v59;
+                        }
+                        while ( v32 < v10 );
+                      }
+                      if ( v32 <= v10 )
+                      {
+                        v36 = v40;
+                      }
+                      else
+                      {
+                        v36 = v40;
+                        v37 = v40;
+                        if ( v32 - v10 <= v40 )
+                          v37 = v32 - v10;
+                        if ( v35 == 2 )
+                        {
+                          v51[0] = v47 + v10 * v50[0];
+                          v51[1] = v48 + v10 * v50[1];
+                          v51[2] = v49 + v10 * v50[2];
+                          if ( direct_gouraud )
+                            sub_480860((WORD *)v52, (WORD *)&v16[-2 * (v32 - v10)], v37, v51, v50);
+                          else
+                            v42(v52, &v16[-2 * (v32 - v10)], v37, v51, v50);
+                          v36 = v40;
+                          v54 = 2 * v37;
+                        }
+                        v55 = 0;
+                      }
+                      if ( v32 < v36 + v10 )
+                      {
+                        do
+                        {
+                          v38 = v16[1];
+                          LOBYTE(a1) = *v16;
+                          v16 += 2;
+                          v60 = v38;
+                          if ( (_BYTE)a1 == 2 )
+                          {
+                            if ( v38 > v10 + v36 - v32 )
+                            {
+                              v55 = v32 + v38 - v36 - v10;
+                              v60 = -(char)(v32 + -(char)v36 - v10);
+                            }
+                            v51[0] = v47 + v50[0] * v32;
+                            v51[2] = v49 + v50[2] * v32;
+                            v51[1] = v48 + v50[1] * v32;
+                            if ( direct_gouraud )
+                              sub_480860((WORD *)&v52[2 * (v32 - v10)], (WORD *)v16, v60, v51, v50);
+                            else
+                              v42(&v52[2 * (v32 - v10)], v16, v60, v51, v50);
+                            v36 = v40;
+                            v16 += 2 * v60;
+                          }
+                          v32 += v60;
+                          v54 += 2 * v60;
+                        }
+                        while ( v32 < v36 + v10 );
+                        if ( v55 )
+                        {
+                          if ( (_BYTE)a1 == 2 )
+                            v16 += 2 * v55;
+                          v32 += v55;
+                        }
+                      }
+                      for ( ; v32 < v43; v32 += v61 )
+                      {
+                        v39 = *v16;
+                        v61 = v16[1];
+                        v16 += 2;
+                        LOBYTE(a1) = v39;
+                        if ( v39 == 2 )
+                          v16 += 2 * v61;
+                      }
+                    }
+                    else
+                    {
+                      if ( v31 && v30 )
+                        qmemcpy(v52, v31, v30);
+                      for ( j = v43; j > 0; j -= v58 )
+                      {
+                        v34 = *v16;
+                        v58 = v16[1];
+                        v16 += 2;
+                        LOBYTE(a1) = v34;
+                        if ( v34 == 2 )
+                          v16 += 2 * v58;
+                      }
+                    }
+                    v31 = v52;
+                    v52 += dst_pitch;
+                    ++v45.field_4;
+                    result = (int *)--v56;
+                    if ( !v56 )
+                      break;
+                    v30 = v54;
+                  }
+#else
                   v56 = v41;
                   while ( 1 )
                   {
@@ -39897,6 +40684,7 @@ int *__cdecl sub_480EF0(int a1, int a2, int a3, int *a4, int *a5, int a6, int a7
                       break;
                     v30 = v54;
                   }
+#endif
                 }
               }
             }
@@ -40163,6 +40951,120 @@ char *__cdecl sub_481770(_DWORD *a1, int a2, unsigned int a3_raw)
 //----- (00481900) --------------------------------------------------------
 char __cdecl sub_481900(_DWORD *a1, _DWORD *a2)
 {
+#ifdef __3DS__
+  const int clip_y0 = *(const int *)&byte_5D4594[3798824];
+  const int v3 = *(_DWORD *)(*(_DWORD *)&byte_5D4594[60 * *a2 + 2682220]
+                           + 4 * (a2[1] + *(const unsigned __int16 *)&byte_5D4594[60 * *a2 + 2682234]));
+  const int v4 = a2[2];
+  const int off_x0 = *(const int *)&byte_5D4594[3798836];
+  const int v6 = *(_DWORD *)(*(_DWORD *)&byte_5D4594[60 * v4 + 2678380]
+                           + 4 * (a2[3] + *(const unsigned __int16 *)&byte_5D4594[60 * v4 + 2678394]));
+  const int off_y0 = *(const int *)&byte_5D4594[3798840];
+  const unsigned int bpp_shift = byte_5D4594[3807124];
+  const unsigned int pitch     = *(const unsigned int *)&byte_5D4594[3798804];
+  const unsigned int ring_base = *(const unsigned int *)&byte_5D4594[3798796];
+  const unsigned int ring_end  = *(const unsigned int *)&byte_5D4594[3798844];
+  const unsigned int ring_span = ring_end - ring_base;
+  int v9;
+
+  *(_DWORD *)&byte_5D4594[4 * v4 + 2523980] = 1;
+  {
+    const unsigned int v8 = pitch * (unsigned int)(off_y0 + (int)a1[1] - clip_y0)
+                          + ring_base
+                          + ((unsigned int)(off_x0 + (int)*a1 - *(const int *)&byte_5D4594[3798820]) << bpp_shift);
+    v9 = sub_42FB30(v6);
+    if ( v9 )
+    {
+      const unsigned __int8 y_first = *(const _BYTE *)v9;
+      const unsigned __int8 y_last  = *(const _BYTE *)(v9 + 1);
+      const _BYTE *v10 = (const _BYTE *)(v9 + 2);
+      v9 = sub_42FB30(v3);
+      if ( v9 )
+      {
+        const int v11 = v9;
+        const int * const row_x_tab = (const int *)&byte_5D4594[3799052];
+        const int * const row_w_tab = (const int *)&byte_5D4594[3799244];
+        unsigned int row_dst = pitch * y_first + v8;
+        const char *row_tile = (const char *)(((unsigned int)*(_DWORD *)&byte_5D4594[4 * y_first + 3798860] << bpp_shift) + v11);
+
+        if ( row_dst >= ring_end )
+          row_dst -= ring_span;
+
+        v9 = y_first;
+        if ( (int)y_first <= (int)y_last )
+        {
+          int y_cur = y_first;
+          do
+          {
+            int rem = row_w_tab[y_cur];
+            const char *v14 = row_tile;
+            char *v15 = (char *)(uintptr_t)(row_dst + ((unsigned int)row_x_tab[y_cur] << bpp_shift));
+            if ( rem > 0 )
+            {
+              do
+              {
+                const unsigned __int8 op = *v10;
+                const unsigned __int8 run_px = v10[1];
+                const char *v33 = (const char *)(v10 + 2);
+                const unsigned int run_bytes = (unsigned int)run_px << bpp_shift;
+                LOBYTE(v9) = op;
+                switch ( op )
+                {
+                  case 2:
+                    if ( (uintptr_t)(v15 + run_bytes) < (uintptr_t)ring_end )
+                    {
+                      qmemcpy(v15, v33, run_bytes);
+                    }
+                    else
+                    {
+                      const unsigned int first_bytes = ring_end - (unsigned int)(uintptr_t)v15;
+                      qmemcpy(v15, v33, first_bytes);
+                      qmemcpy((void *)(uintptr_t)ring_base, v33 + first_bytes, run_bytes - first_bytes);
+                    }
+                    v33 += run_bytes;
+                    break;
+                  case 3:
+                    if ( (uintptr_t)(v15 + run_bytes) < (uintptr_t)ring_end )
+                    {
+                      qmemcpy(v15, v14, run_bytes);
+                    }
+                    else
+                    {
+                      const unsigned int first_bytes = ring_end - (unsigned int)(uintptr_t)v15;
+                      qmemcpy(v15, v14, first_bytes);
+                      qmemcpy((void *)(uintptr_t)ring_base, v14 + first_bytes, run_bytes - first_bytes);
+                    }
+                    break;
+                  case 1:
+                    break;
+                  default:
+                    return (char)v9;
+                }
+                v15 += run_bytes;
+                v14 += run_bytes;
+                rem -= run_px;
+                if ( (uintptr_t)v15 >= (uintptr_t)ring_end )
+                  v15 -= ring_span;
+                v10 = (const _BYTE *)v33;
+              }
+              while ( rem > 0 );
+            }
+            {
+              const unsigned int row_advance = (unsigned int)row_w_tab[y_cur] << bpp_shift;
+              row_tile += row_advance;
+              row_dst += pitch;
+              if ( row_dst >= ring_end )
+                row_dst -= ring_span;
+              v9 = ++y_cur;
+            }
+          }
+          while ( y_cur <= (int)y_last );
+        }
+      }
+    }
+  }
+  return (char)v9;
+#else
   int v2; // ebx
   int v3; // esi
   int v4; // edx
@@ -40314,6 +41216,7 @@ char __cdecl sub_481900(_DWORD *a1, _DWORD *a2)
     }
   }
   return v9;
+#endif
 }
 
 //----- (00481BF0) --------------------------------------------------------
@@ -47783,6 +48686,24 @@ int __cdecl sub_48C170(int4 *a1, int4 *a2)
 //----- (0048C420) --------------------------------------------------------
 char sub_48C420()
 {
+#ifdef __3DS__
+  _BYTE *v0 = *(_BYTE **)&byte_5D4594[1193516];
+  _BYTE *v1 = *(_BYTE **)&byte_5D4594[1193584];
+  const unsigned int count_dwords = *(const unsigned int *)&byte_5D4594[1193520] >> 2;
+  const unsigned int rem = (unsigned int)byte_5D4594[1193520] & 3u;
+  const size_t total = (size_t)(4u * count_dwords + rem);
+  char ret = 0;
+  if ( total )
+  {
+    ret = (char)v0[total - 1];
+    memcpy(v1, v0, total);
+    v0 += total;
+    v1 += total;
+  }
+  *(_DWORD *)&byte_5D4594[1193516] = (_DWORD)(uintptr_t)v0;
+  *(_DWORD *)&byte_5D4594[1193584] = (_DWORD)(uintptr_t)v1;
+  return ret;
+#else
   _BYTE *v0; // esi
   _BYTE *v1; // edi
   unsigned __int8 v2; // dl
@@ -47826,11 +48747,30 @@ char sub_48C420()
   *(_DWORD *)&byte_5D4594[1193516] = v0;
   *(_DWORD *)&byte_5D4594[1193584] = v1;
   return v4;
+#endif
 }
 
 //----- (0048C480) --------------------------------------------------------
 __int16 sub_48C480()
 {
+#ifdef __3DS__
+  _BYTE *v0 = *(_BYTE **)&byte_5D4594[1193516];
+  _BYTE *v1 = *(_BYTE **)&byte_5D4594[1193584];
+  const int pair_count = (int)(*(const unsigned int *)&byte_5D4594[1193520] >> 1);
+  const unsigned int odd = (unsigned int)byte_5D4594[1193520] & 1u;
+  const size_t total_bytes = (size_t)((pair_count > 0 ? 4u * (unsigned int)pair_count : 0u) + (odd ? 2u : 0u));
+  __int16 ret = 0;
+  if ( total_bytes )
+  {
+    memcpy(&ret, v0 + total_bytes - 2, 2);
+    memcpy(v1, v0, total_bytes);
+    v0 += total_bytes;
+    v1 += total_bytes;
+  }
+  *(_DWORD *)&byte_5D4594[1193516] = (_DWORD)(uintptr_t)v0;
+  *(_DWORD *)&byte_5D4594[1193584] = (_DWORD)(uintptr_t)v1;
+  return ret;
+#else
   int *v0; // esi
   _DWORD *v1; // edi
   char v2; // cf
@@ -47862,11 +48802,58 @@ __int16 sub_48C480()
   *(_DWORD *)&byte_5D4594[1193516] = v0;
   *(_DWORD *)&byte_5D4594[1193584] = v1;
   return v4;
+#endif
 }
 
 //----- (0048C4D0) --------------------------------------------------------
 int sub_48C4D0()
 {
+#ifdef __3DS__
+  const uint8_t *v0 = *(const uint8_t **)&byte_5D4594[1193516];
+  _WORD *v1 = *(_WORD **)&byte_5D4594[1193584];
+  const int v6 = *(_DWORD *)&byte_5D4594[1193520];
+  int rem = v6;
+  const uint8_t * const luma_lut = *(const uint8_t * const *)&byte_5D4594[3804668];
+  const uint32_t mr = *(const uint32_t *)&byte_5D4594[3800852];
+  const uint32_t mg = *(const uint32_t *)&byte_5D4594[3800856];
+  const uint32_t mb = *(const uint32_t *)&byte_5D4594[3800860];
+  int result = 0;
+
+  if ( *(_DWORD *)&byte_5D4594[3799624] == 1 && mr <= 255u && mg <= 255u && mb <= 255u )
+  {
+    do
+    {
+      const uint16_t v2 = nox_read_u16(v0);
+      v0 += 2;
+      const uint32_t v3 = luma_lut[v2];
+      const uint32_t r8 = (mr * v3) >> 8;
+      const uint32_t g8 = (mg * v3) >> 8;
+      const uint32_t b8 = (mb * v3) >> 8;
+      result = (int)(((r8 & 0xF8u) << 7) | ((g8 & 0xF8u) << 2) | (b8 >> 3));
+      *v1++ = (_WORD)result;
+    }
+    while ( rem-- > 1 );
+  }
+  else
+  {
+    const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+    const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+    const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+    do
+    {
+      const uint16_t v2 = nox_read_u16(v0);
+      v0 += 2;
+      const uint32_t v3 = luma_lut[v2];
+      result = (int)(lut_r[(mr * v3) >> 8] | lut_g[(mg * v3) >> 8] | lut_b[(mb * v3) >> 8]);
+      *v1++ = (_WORD)result;
+    }
+    while ( rem-- > 1 );
+  }
+  *(_DWORD *)&byte_5D4594[1193520] = v6;
+  *(_DWORD *)&byte_5D4594[1193516] = (_DWORD)(uintptr_t)v0;
+  *(_DWORD *)&byte_5D4594[1193584] = (_DWORD)(uintptr_t)v1;
+  return result;
+#else
   unsigned __int16 *v0; // esi
   _WORD *v1; // edi
   unsigned __int16 v2; // ax
@@ -47892,6 +48879,7 @@ int sub_48C4D0()
   *(_DWORD *)&byte_5D4594[1193516] = v0;
   *(_DWORD *)&byte_5D4594[1193584] = v1;
   return result;
+#endif
 }
 
 //----- (0048C560) --------------------------------------------------------
@@ -60926,6 +61914,53 @@ void __cdecl sub_49D1E0(int a1, int a2, unsigned int a3, int a4)
 //----- (0049D270) --------------------------------------------------------
 void __cdecl sub_49D270(int a1, int a2, unsigned int a3, int a4)
 {
+#ifdef __3DS__
+  if ( *(_DWORD *)(*(_DWORD *)&byte_5D4594[3799572] + 52) )
+  {
+    (*(void (__cdecl **)(_DWORD, _DWORD, _DWORD, _DWORD))&byte_5D4594[1305692])(a1, a2, a3, a4);
+    return;
+  }
+  if ( a4 > 0 && (int)a3 > 0 )
+  {
+    const uint32_t col32 = *(const uint32_t *)(*(_DWORD *)&byte_5D4594[3799572] + 244);
+    const _DWORD *v6 = (const _DWORD *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * a2);
+    const int x_bytes = 2 * a1;
+    int rows = a4;
+
+    if ( col32 == 0 )
+    {
+      const size_t row_bytes = (size_t)a3 * 2u;
+      do
+      {
+        memset((void *)(uintptr_t)(x_bytes + *v6++), 0, row_bytes);
+      }
+      while ( --rows > 0 );
+      return;
+    }
+
+    do
+    {
+      uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *v6++);
+      unsigned int rem = a3;
+      uint32_t pair = col32;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        *dst++ = (uint16_t)pair;
+        --rem;
+        pair = (pair >> 16) | (pair << 16);
+      }
+      while ( rem >= 2u )
+      {
+        *(uint32_t *)dst = pair;
+        dst += 2;
+        rem -= 2u;
+      }
+      if ( rem > 0u )
+        *dst = (uint16_t)pair;
+    }
+    while ( --rows > 0 );
+  }
+#else
   int result; // eax
   int v5; // edx
   _DWORD *v6; // esi
@@ -60954,6 +61989,7 @@ void __cdecl sub_49D270(int a1, int a2, unsigned int a3, int a4)
     }
     while ( v5-- > 1 );
   }
+#endif
 }
 
 //----- (0049D2F0) --------------------------------------------------------
@@ -60998,6 +62034,85 @@ int __cdecl sub_49D2F0(int a1, int a2, int a3, int a4)
 //----- (0049D370) --------------------------------------------------------
 void __cdecl sub_49D370(int a1, int a2, int a3, int a4)
 {
+#ifdef __3DS__
+  if ( !a4 || !a3 )
+    return;
+
+  const uint32_t v4 = *(const _DWORD *)(*(_DWORD *)&byte_5D4594[3799572] + 244) & 0xFFFFu;
+  const int x_bytes = 2 * a1;
+  const _DWORD *row_ptr = (const _DWORD *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * a2);
+  int rows = a4;
+
+  /* RGB555 2-pixel 32-bit SWAR 50% blend preserving bit-15 (0x8000) font occlusion stencil */
+  if ( *(_DWORD *)&byte_5D4594[3799624] == 1 && a3 > 0 )
+  {
+    const uint16_t fg16 = (uint16_t)(v4 & 0x7FFFu);
+    const uint32_t fg32 = (uint32_t)fg16 | ((uint32_t)fg16 << 16);
+    do
+    {
+      uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *row_ptr++);
+      int n = a3;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        const uint32_t px = *dst;
+        const uint32_t bg = px & 0x7FFFu;
+        *dst++ = (uint16_t)((px & 0x8000u) | ((fg16 & bg) + (((fg16 ^ bg) & 0x7BDEu) >> 1)));
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        const uint32_t px = *(uint32_t *)dst;
+        const uint32_t bg = px & 0x7FFF7FFFu;
+        *(uint32_t *)dst = (px & 0x80008000u) | ((fg32 & bg) + (((fg32 ^ bg) & 0x7BDE7BDEu) >> 1));
+        dst += 2;
+        n -= 2;
+      }
+      if ( n > 0 )
+      {
+        const uint32_t px = *dst;
+        const uint32_t bg = px & 0x7FFFu;
+        *dst = (uint16_t)((px & 0x8000u) | ((fg16 & bg) + (((fg16 ^ bg) & 0x7BDEu) >> 1)));
+      }
+    }
+    while ( --rows );
+    return;
+  }
+
+  /* Generic hoisted fallback preserving bit-15 (0x8000) */
+  {
+    const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+    const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+    const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+    const uint32_t mask_r  = *(const _WORD *)&byte_5D4594[3804364];
+    const uint32_t mask_g  = *(const _WORD *)&byte_5D4594[3804368];
+    const uint8_t  mask_b  = byte_5D4594[3804372];
+    const uint32_t shift_r = byte_5D4594[3804376];
+    const uint32_t shift_g = byte_5D4594[3804380];
+    const uint32_t shift_b = byte_5D4594[3804384];
+    const int fg_r = (uint8_t)((mask_r & v4) >> shift_r);
+    const int fg_g = (uint8_t)((mask_g & v4) >> shift_g);
+    const int fg_b = (uint8_t)(((uint8_t)v4 & mask_b) << shift_b);
+
+    do
+    {
+      uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *row_ptr++);
+      int n = a3;
+      do
+      {
+        const uint16_t px = *dst;
+        const uint8_t bg_b = (uint8_t)(((uint8_t)px & mask_b) << shift_b);
+        const uint8_t bg_g = (uint8_t)((uint16_t)(mask_g & px) >> shift_g);
+        const uint8_t bg_r = (uint8_t)((uint16_t)(mask_r & px) >> shift_r);
+        *dst++ = (uint16_t)((px & 0x8000u)
+               | lut_b[(uint8_t)(bg_b + ((fg_b - bg_b) >> 1))]
+               | lut_g[(uint8_t)(bg_g + ((fg_g - bg_g) >> 1))]
+               | lut_r[(uint8_t)(bg_r + ((fg_r - bg_r) >> 1))]);
+      }
+      while ( --n );
+    }
+    while ( --rows );
+  }
+#else
   int v4; // eax
   unsigned __int8 v5; // bl
   int result; // eax
@@ -61042,9 +62157,6 @@ void __cdecl sub_49D370(int a1, int a2, int a3, int a4)
           ++v10;
           v13 = v19 == 1;
           *(v10 - 1) =
-#ifdef __3DS__
-            (v12 & 0x8000) |
-#endif
             *(_WORD *)(*(_DWORD *)&byte_5D4594[3804664]
                                 + 2
                                 * (unsigned __int8)((((unsigned __int8)v12 & v5) << byte_5D4594[3804384])
@@ -61062,6 +62174,7 @@ void __cdecl sub_49D370(int a1, int a2, int a3, int a4)
     }
     while ( v18 );
   }
+#endif
 }
 
 
@@ -61192,6 +62305,50 @@ int __cdecl sub_49D680(int a1, int a2, int a3, int a4)
 //----- (0049D6F0) --------------------------------------------------------
 __int16 __cdecl sub_49D6F0(int a1, int a2, unsigned int a3, int a4)
 {
+#ifdef __3DS__
+  uint32_t v4 = 0;
+  if ( a4 > 0 )
+  {
+    v4 = (uint16_t)a2;
+    if ( (a3 >> 1) != 0 )
+    {
+      const _DWORD *v5 = (const _DWORD *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * a2);
+      const uint32_t mask32 = *(const uint32_t *)&byte_5D4594[3804388];
+      const uint16_t mask16 = (uint16_t)mask32;
+      const int x_bytes = 2 * a1;
+      int rows = a4;
+
+      do
+      {
+        uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *v5++);
+        unsigned int rem = a3;
+        if ( ((uintptr_t)dst & 2u) != 0 )
+        {
+          const uint16_t h = *dst;
+          v4 = (uint16_t)((h & 0x8000u) | ((uint16_t)(mask16 & h) >> 1));
+          *dst++ = (uint16_t)v4;
+          --rem;
+        }
+        while ( rem >= 2u )
+        {
+          const uint32_t w = *(uint32_t *)dst;
+          v4 = (w & 0x80008000u) | ((mask32 & w) >> 1);
+          *(uint32_t *)dst = v4;
+          dst += 2;
+          rem -= 2u;
+        }
+        if ( rem > 0u )
+        {
+          const uint16_t t = *dst;
+          v4 = (uint16_t)((t & 0x8000u) | ((uint16_t)(mask16 & t) >> 1));
+          *dst = (uint16_t)v4;
+        }
+      }
+      while ( --rows > 0 );
+    }
+  }
+  return (__int16)v4;
+#else
   unsigned int v4; // eax
   _DWORD *v5; // esi
   int v6; // edx
@@ -61224,20 +62381,12 @@ __int16 __cdecl sub_49D6F0(int a1, int a2, unsigned int a3, int a4)
           v14 = (unsigned int *)(v7 + *v5);
           do
           {
-#ifdef __3DS__
-            *v14 = (*v14 & 0x80008000u) | ((v6 & *v14) >> 1);
-#else
             *v14 = (v6 & *v14) >> 1;
-#endif
             ++v14;
             v10 = v13-- <= 1;
           }
           while ( !v10 );
-#ifdef __3DS__
-          LOWORD(v4) = (*(_WORD *)v14 & 0x8000u) | ((unsigned __int16)(v6 & *(_WORD *)v14) >> 1);
-#else
           LOWORD(v4) = (unsigned __int16)(v6 & *(_WORD *)v14) >> 1;
-#endif
           *(_WORD *)v14 = v4;
           ++v5;
           v10 = a4-- <= 1;
@@ -61252,11 +62401,7 @@ __int16 __cdecl sub_49D6F0(int a1, int a2, unsigned int a3, int a4)
           v12 = (unsigned int *)(v7 + *v5);
           do
           {
-#ifdef __3DS__
-            v4 = (*v12 & 0x80008000u) | ((v6 & *v12) >> 1);
-#else
             v4 = (v6 & *v12) >> 1;
-#endif
             *v12 = v4;
             ++v12;
             v10 = v11-- <= 1;
@@ -61270,6 +62415,7 @@ __int16 __cdecl sub_49D6F0(int a1, int a2, unsigned int a3, int a4)
     }
   }
   return v4;
+#endif
 }
 
 void __cdecl sub_49D770(int a1, int a2, unsigned int a3, int a4)
@@ -61418,9 +62564,94 @@ void __cdecl sub_49D880(int a1, int a2, int a3, int a4)
   }
 }
 
+#ifdef __3DS__
+/* Exact 2-pixel 32-bit SWAR 5-bit per-channel saturating addition for RGB555 (clears bit 15). */
+static inline uint32_t nox_3ds_swar_sadd5_pair(uint32_t px_pair, uint32_t add32)
+{
+  uint32_t p = px_pair & 0x7FFF7FFFu;
+  uint32_t low_sum = (p & 0x3DEF3DEFu) + (add32 & 0x3DEF3DEFu);
+  uint32_t msb_xor = (p ^ add32) & 0x42104210u;
+  uint32_t ovf = ((p & add32) | (msb_xor & low_sum)) & 0x42104210u;
+  return (low_sum ^ msb_xor) | ovf | (ovf - (ovf >> 4));
+}
+#endif
+
 //----- (0049D8E0) --------------------------------------------------------
 int __cdecl sub_49D8E0(int a1, int a2, int a3, int a4)
 {
+#ifdef __3DS__
+  const int *v4 = (const int *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * a2);
+  const int x_bytes = 2 * a1;
+  uint32_t last_out = 0;
+
+  if ( *(_DWORD *)&byte_5D4594[3799624] == 1 )
+  {
+    const uint32_t add16 = (((uint32_t)(byte_5D4594[3800932] >> 3)) << 10)
+                         | (((uint32_t)(byte_5D4594[3800936] >> 3)) << 5)
+                         | ((uint32_t)(byte_5D4594[3800940] >> 3));
+    const uint32_t add32 = add16 | (add16 << 16);
+    int rows = a4;
+    do
+    {
+      uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *v4++);
+      int n = (a3 > 0) ? a3 : 1;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        last_out = nox_3ds_swar_sadd5_pair(*dst, add16);
+        *dst++ = (uint16_t)last_out;
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        const uint32_t out_pair = nox_3ds_swar_sadd5_pair(*(uint32_t *)dst, add32);
+        *(uint32_t *)dst = out_pair;
+        last_out = out_pair >> 16;
+        dst += 2;
+        n -= 2;
+      }
+      if ( n > 0 )
+      {
+        last_out = nox_3ds_swar_sadd5_pair(*dst, add16);
+        *dst = (uint16_t)last_out;
+      }
+    }
+    while ( rows-- > 1 );
+    return (int)last_out;
+  }
+
+  {
+    const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+    const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+    const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+    const uint32_t mask_r  = *(const _WORD *)&byte_5D4594[3804364];
+    const uint32_t mask_g  = *(const _DWORD *)&byte_5D4594[3804368];
+    const uint32_t mask_b  = *(const _DWORD *)&byte_5D4594[3804372];
+    const uint32_t shift_r = byte_5D4594[3804376];
+    const uint32_t shift_g = byte_5D4594[3804380];
+    const uint32_t shift_b = byte_5D4594[3804384];
+    const uint8_t  ar = byte_5D4594[3800932];
+    const uint8_t  ag = byte_5D4594[3800936];
+    const uint8_t  ab = byte_5D4594[3800940];
+    int rows = a4;
+    do
+    {
+      _WORD *v6 = (_WORD *)(uintptr_t)(x_bytes + *v4++);
+      int n = a3;
+      do
+      {
+        const uint32_t px = *v6;
+        const uint8_t r8 = SADD8(ar, (uint8_t)((uint16_t)(mask_r & px) >> shift_r));
+        const uint8_t g8 = SADD8(ag, (uint8_t)((mask_g & px) >> shift_g));
+        const uint8_t b8 = SADD8(ab, (uint8_t)((mask_b & px) << shift_b));
+        last_out = (uint32_t)(lut_b[b8] | lut_g[g8] | lut_r[r8]);
+        *v6++ = (_WORD)last_out;
+      }
+      while ( n-- > 1 );
+    }
+    while ( rows-- > 1 );
+    return (int)last_out;
+  }
+#else
   int *v4; // esi
   int v5; // edi
   _WORD *v6; // edi
@@ -61459,6 +62690,7 @@ int __cdecl sub_49D8E0(int a1, int a2, int a3, int a4)
   }
   while ( !v12 );
   return result;
+#endif
 }
 
 
@@ -61652,6 +62884,86 @@ unsigned __int8 __cdecl sub_49DB20(int a1, int a2, int a3, int a4)
 //----- (0049DBB0) --------------------------------------------------------
 int __cdecl sub_49DBB0(int a1, int a2, int a3, int a4)
 {
+#ifdef __3DS__
+  const int *v4 = (const int *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * a2);
+  const int x_bytes = 2 * a1;
+  const uint32_t sr = *(const uint32_t *)&byte_5D4594[3800932];
+  const uint32_t sg = *(const uint32_t *)&byte_5D4594[3800936];
+  const uint32_t sb = *(const uint32_t *)&byte_5D4594[3800940];
+  uint32_t last_out = 0;
+
+  if ( *(_DWORD *)&byte_5D4594[3799624] == 1 )
+  {
+    const uint32_t qr = (sr >= 248u) ? 31u : ((sr + 7u) >> 3);
+    const uint32_t qg = (sg >= 248u) ? 31u : ((sg + 7u) >> 3);
+    const uint32_t qb = (sb >= 248u) ? 31u : ((sb + 7u) >> 3);
+    const uint32_t sub16 = (qr << 10) | (qg << 5) | qb;
+    const uint32_t sub32 = sub16 | (sub16 << 16);
+    int rows = a4;
+    do
+    {
+      uint16_t *dst = (uint16_t *)(uintptr_t)(x_bytes + *v4++);
+      int n = (a3 > 0) ? a3 : 1;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        const uint32_t inv = (~(uint32_t)*dst) & 0x7FFFu;
+        last_out = nox_3ds_swar_sadd5_pair(inv, sub16) ^ 0x7FFFu;
+        *dst++ = (uint16_t)last_out;
+        --n;
+      }
+      while ( n >= 2 )
+      {
+        const uint32_t inv = (~(*(uint32_t *)dst)) & 0x7FFF7FFFu;
+        const uint32_t out_pair = nox_3ds_swar_sadd5_pair(inv, sub32) ^ 0x7FFF7FFFu;
+        *(uint32_t *)dst = out_pair;
+        last_out = out_pair >> 16;
+        dst += 2;
+        n -= 2;
+      }
+      if ( n > 0 )
+      {
+        const uint32_t inv = (~(uint32_t)*dst) & 0x7FFFu;
+        last_out = nox_3ds_swar_sadd5_pair(inv, sub16) ^ 0x7FFFu;
+        *dst = (uint16_t)last_out;
+      }
+    }
+    while ( rows-- > 1 );
+    return (int)last_out;
+  }
+
+  {
+    const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+    const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+    const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+    const uint32_t mask_r  = *(const _WORD *)&byte_5D4594[3804364];
+    const uint32_t mask_g  = *(const _WORD *)&byte_5D4594[3804368];
+    const uint32_t mask_b  = *(const _WORD *)&byte_5D4594[3804372];
+    const uint32_t shift_r = byte_5D4594[3804376];
+    const uint32_t shift_g = byte_5D4594[3804380];
+    const uint32_t shift_b = byte_5D4594[3804384];
+    int rows = a4;
+    do
+    {
+      _WORD *v6 = (_WORD *)(uintptr_t)(x_bytes + *v4++);
+      int n = a3;
+      do
+      {
+        const uint32_t px = *v6;
+        const uint32_t cr = (uint16_t)(mask_r & px) >> shift_r;
+        const uint32_t cg = (uint16_t)(mask_g & px) >> shift_g;
+        const uint32_t cb = (uint16_t)(mask_b & px) << shift_b;
+        const uint32_t r8 = (cr > sr) ? (cr - sr) : 0u;
+        const uint32_t g8 = (cg > sg) ? (cg - sg) : 0u;
+        const uint32_t b8 = (cb > sb) ? (cb - sb) : 0u;
+        last_out = (uint32_t)(lut_b[b8] | lut_g[g8] | lut_r[r8]);
+        *v6++ = (_WORD)last_out;
+      }
+      while ( n-- > 1 );
+    }
+    while ( rows-- > 1 );
+    return (int)last_out;
+  }
+#else
   int *v4; // esi
   int v5; // edi
   _WORD *v6; // edi
@@ -61684,6 +62996,7 @@ int __cdecl sub_49DBB0(int a1, int a2, int a3, int a4)
   }
   while ( !v10 );
   return result;
+#endif
 }
 
 
@@ -61956,6 +63269,131 @@ int4 *__cdecl sub_49DD60(unsigned int a1_raw, int a2, int a3, int a4, int a5)
 //----- (0049E060) --------------------------------------------------------
 int4 *__cdecl sub_49E060(int a1_raw, int a2, int a3, int a4, int a5)
 {
+#ifdef __3DS__
+  const __int16 a1 = (__int16)a1_raw;
+  int4 *result;
+  int v6, v7;
+  int4 *v8;
+
+  if ( **(_DWORD **)&byte_5D4594[3799572] )
+  {
+    int4 a1a, a2a, a3a;
+    a2a.field_0 = a2;
+    a2a.field_8 = a4 + a2;
+    a2a.field_4 = a3;
+    a2a.field_C = a5 + a3;
+    a3a.field_4 = 1;
+    a3a.field_0 = 1;
+    a3a.field_8 = *(_DWORD *)&byte_5D4594[3801784] - 1;
+    a3a.field_C = *(_DWORD *)&byte_5D4594[3801788] - 1;
+    result = sub_49F930(&a1a, &a2a, &a3a);
+    if ( !result )
+      return result;
+    v6 = a1a.field_0;
+    v7 = a1a.field_4;
+    a4 = a1a.field_8 - a1a.field_0;
+    v8 = (int4 *)(a1a.field_C - a1a.field_4);
+  }
+  else
+  {
+    v8 = (int4 *)a5;
+    v7 = a3;
+    v6 = a2;
+  }
+
+  result = v8;
+  if ( result )
+  {
+    const uint16_t key = (uint16_t)a1;
+    const int is_rgb555 = (*(_DWORD *)&byte_5D4594[3799624] == 1);
+    const uint32_t mask_r  = *(const _WORD *)&byte_5D4594[3804364];
+    const uint32_t mask_g  = *(const _WORD *)&byte_5D4594[3804368];
+    const uint32_t mask_b  = *(const _WORD *)&byte_5D4594[3804372];
+    const uint32_t shift_r = byte_5D4594[3804376];
+    const uint32_t shift_g = byte_5D4594[3804380];
+    const uint32_t shift_b = byte_5D4594[3804384];
+    const int v31 = (int)((uint16_t)(mask_r & key) >> shift_r);
+    const int v32 = (int)((uint16_t)(mask_g & key) >> shift_g);
+    const int v33 = (int)((uint16_t)(mask_b & key) << shift_b);
+    const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+    const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+    const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+    const int * const kw = (const int *)&byte_581450[9680];
+    const int w0 = kw[0], w1 = kw[1], w2 = kw[2];
+    const int w3 = kw[3], w4 = kw[4], w5 = kw[5];
+    const int w6 = kw[6], w7 = kw[7], w8 = kw[8];
+    const _DWORD *row_table = (const _DWORD *)(*(_DWORD *)&byte_5D4594[3798784] + 4 * v7);
+    const int x_bytes = 2 * v6;
+    int rows_rem = (int)(uintptr_t)v8;
+
+    do
+    {
+      const uint16_t *r0 = (const uint16_t *)(uintptr_t)(x_bytes + row_table[-1]);
+      uint16_t       *r1 = (uint16_t *)(uintptr_t)(x_bytes + row_table[0]);
+      const uint16_t *r2 = (const uint16_t *)(uintptr_t)(x_bytes + row_table[1]);
+      if ( a4 > 0 )
+      {
+        int cols = a4;
+        do
+        {
+          const uint16_t p0 = r0[-1], p1 = r0[0], p2 = r0[1];
+          const uint16_t p3 = r1[-1], p4 = r1[0], p5 = r1[1];
+          const uint16_t p6 = r2[-1], p7 = r2[0], p8 = r2[1];
+          if ( p0 == key || p1 == key || p2 == key
+            || p3 == key || p4 == key || p5 == key
+            || p6 == key || p7 == key || p8 == key )
+          {
+            int sr, sg, sb;
+            if ( is_rgb555 )
+            {
+              sr = w0 * ((p0 >> 7) & 0xF8) + w1 * ((p1 >> 7) & 0xF8) + w2 * ((p2 >> 7) & 0xF8)
+                 + w3 * ((p3 >> 7) & 0xF8) + w4 * ((p4 >> 7) & 0xF8) + w5 * ((p5 >> 7) & 0xF8)
+                 + w6 * ((p6 >> 7) & 0xF8) + w7 * ((p7 >> 7) & 0xF8) + w8 * ((p8 >> 7) & 0xF8);
+              sg = w0 * ((p0 >> 2) & 0xF8) + w1 * ((p1 >> 2) & 0xF8) + w2 * ((p2 >> 2) & 0xF8)
+                 + w3 * ((p3 >> 2) & 0xF8) + w4 * ((p4 >> 2) & 0xF8) + w5 * ((p5 >> 2) & 0xF8)
+                 + w6 * ((p6 >> 2) & 0xF8) + w7 * ((p7 >> 2) & 0xF8) + w8 * ((p8 >> 2) & 0xF8);
+              sb = (w0 * (p0 & 0x1F) + w1 * (p1 & 0x1F) + w2 * (p2 & 0x1F)
+                  + w3 * (p3 & 0x1F) + w4 * (p4 & 0x1F) + w5 * (p5 & 0x1F)
+                  + w6 * (p6 & 0x1F) + w7 * (p7 & 0x1F) + w8 * (p8 & 0x1F)) << 3;
+            }
+            else
+            {
+              sr = w0 * (int)((mask_r & p0) >> shift_r) + w1 * (int)((mask_r & p1) >> shift_r) + w2 * (int)((mask_r & p2) >> shift_r)
+                 + w3 * (int)((mask_r & p3) >> shift_r) + w4 * (int)((mask_r & p4) >> shift_r) + w5 * (int)((mask_r & p5) >> shift_r)
+                 + w6 * (int)((mask_r & p6) >> shift_r) + w7 * (int)((mask_r & p7) >> shift_r) + w8 * (int)((mask_r & p8) >> shift_r);
+              sg = w0 * (int)((mask_g & p0) >> shift_g) + w1 * (int)((mask_g & p1) >> shift_g) + w2 * (int)((mask_g & p2) >> shift_g)
+                 + w3 * (int)((mask_g & p3) >> shift_g) + w4 * (int)((mask_g & p4) >> shift_g) + w5 * (int)((mask_g & p5) >> shift_g)
+                 + w6 * (int)((mask_g & p6) >> shift_g) + w7 * (int)((mask_g & p7) >> shift_g) + w8 * (int)((mask_g & p8) >> shift_g);
+              sb = w0 * (int)((mask_b & p0) << shift_b) + w1 * (int)((mask_b & p1) << shift_b) + w2 * (int)((mask_b & p2) << shift_b)
+                 + w3 * (int)((mask_b & p3) << shift_b) + w4 * (int)((mask_b & p4) << shift_b) + w5 * (int)((mask_b & p5) << shift_b)
+                 + w6 * (int)((mask_b & p6) << shift_b) + w7 * (int)((mask_b & p7) << shift_b) + w8 * (int)((mask_b & p8) << shift_b);
+            }
+            {
+              int v22 = sr / 12;
+              int v23 = sg / 12;
+              int v24 = sb / 12;
+              if ( v22 > v31 ) v22 = v31;
+              if ( v23 > v32 ) v23 = v32;
+              if ( v24 > v33 ) v24 = v33;
+              if ( is_rgb555 )
+                *r1 = (uint16_t)(((v22 & 0xF8) << 7) | ((v23 & 0xF8) << 2) | (v24 >> 3));
+              else
+                *r1 = lut_r[v22] | lut_g[v23] | lut_b[v24];
+            }
+          }
+          ++r0;
+          ++r1;
+          ++r2;
+        }
+        while ( --cols );
+      }
+      ++row_table;
+      result = (int4 *)(uintptr_t)(rows_rem - 1);
+    }
+    while ( --rows_rem );
+  }
+  return result;
+#else
   __int16 a1 = (__int16)a1_raw;
   int4 *result; // eax
   int v6; // ebx
@@ -62113,6 +63551,7 @@ int4 *__cdecl sub_49E060(int a1_raw, int a2, int a3, int a4, int a5)
     while ( !v29 );
   }
   return result;
+#endif
 }
 
 //----- (0049E380) --------------------------------------------------------
@@ -62150,6 +63589,38 @@ void __cdecl sub_49E380(int a1, int a2, unsigned int a3)
 //----- (0049E3C0) --------------------------------------------------------
 void __cdecl sub_49E3C0(_DWORD *a1, int a2, unsigned int a3)
 {
+#ifdef __3DS__
+  if ( (int)a3 > 0 )
+  {
+    const size_t total_bytes = (size_t)((a3 & ~3u) + (((int)(a3 & 3u) >= 2) ? 2u : 0u));
+    if ( !total_bytes )
+      return;
+    if ( a2 == 0 )
+    {
+      memset(a1, 0, total_bytes);
+      return;
+    }
+    {
+      uint16_t *dst = (uint16_t *)a1;
+      size_t rem_hw = total_bytes >> 1;
+      uint32_t pair = (uint32_t)a2;
+      if ( ((uintptr_t)dst & 2u) != 0 )
+      {
+        *dst++ = (uint16_t)pair;
+        --rem_hw;
+        pair = (pair >> 16) | (pair << 16);
+      }
+      while ( rem_hw >= 2u )
+      {
+        *(uint32_t *)dst = pair;
+        dst += 2;
+        rem_hw -= 2u;
+      }
+      if ( rem_hw > 0u )
+        *dst = (uint16_t)pair;
+    }
+  }
+#else
   _DWORD *v3; // edi
   signed int v4; // ecx
 
@@ -62169,6 +63640,7 @@ void __cdecl sub_49E3C0(_DWORD *a1, int a2, unsigned int a3)
     if ( (int)(a3 & 3) >= 2 )
       *(_WORD *)v3 = a2;
   }
+#endif
 }
 
 //----- (0049E3F0) --------------------------------------------------------
@@ -62635,6 +64107,195 @@ LABEL_18:
 //----- (0049EAB0) --------------------------------------------------------
 int __cdecl sub_49EAB0(int a1)
 {
+#ifdef __3DS__
+  int result;
+  int v27, v28, v29, v30;
+
+  result = sub_49F5B0(&v28, &v27, 0);
+  if ( result )
+  {
+    result = sub_49F5B0(&v29, &v30, a1);
+    if ( result )
+    {
+      if ( !**(_DWORD **)&byte_5D4594[3799572] || sub_49F990(&v29, &v30, &v28, &v27) )
+      {
+        const _DWORD * const row_ptrs = *(const _DWORD * const *)&byte_5D4594[3798784];
+        const uint16_t col   = *(const _WORD *)&byte_5D4594[3800960];
+        const uint32_t alpha = *(const _WORD *)&byte_5D4594[3801752];
+        int dx = v28 - v29;
+        int sx_bytes = 2;
+        if ( v28 < v29 )
+        {
+          sx_bytes = -2;
+          dx = v29 - v28;
+        }
+        int dy = v27 - v30;
+        int sy = 1;
+        if ( v27 < v30 )
+        {
+          sy = -1;
+          dy = v30 - v27;
+        }
+        v29 *= 2;
+
+        /* Fast RGB555 2-multiply zero-LUT Bresenham alpha line (alpha in [0..256]) */
+        if ( *(_DWORD *)&byte_5D4594[3799624] == 1 && alpha <= 256u )
+        {
+          const uint32_t fg_r = (col >> 7) & 0xF8u;
+          const uint32_t fg_g = (col >> 2) & 0xF8u;
+          const uint32_t fg_b = (col & 0x1Fu) << 3;
+          const uint32_t inv_a   = 256u - alpha;
+          const uint32_t rb_bias = (alpha * fg_b) | ((alpha * fg_r) << 16);
+          const uint32_t g_bias  = alpha * fg_g;
+
+          if ( dx < dy )
+          {
+            const int step_neg = 2 * dx;
+            const int step_pos = 2 * (dx - dy);
+            int err = step_neg - dy;
+            int rem = dy;
+            while ( 1 )
+            {
+              uint16_t * const ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+              const uint32_t px = *ptr;
+              const uint32_t rb = (((px & 0x001Fu) << 3) | ((px & 0x7C00u) << 9)) * inv_a + rb_bias;
+              const uint32_t g  = (((px >> 2) & 0xF8u) * inv_a + g_bias) >> 6;
+              *ptr = (uint16_t)(((rb >> 11) & 0x001Fu) | (g & 0x03E0u) | ((rb >> 17) & 0x7C00u));
+              if ( rem-- < 1 )
+                break;
+              v30 += sy;
+              if ( err >= 0 )
+              {
+                err += step_pos;
+                v29 += sx_bytes;
+              }
+              else
+              {
+                err += step_neg;
+              }
+            }
+          }
+          else
+          {
+            const int step_neg = 2 * dy;
+            const int step_pos = 2 * (dy - dx);
+            int err = step_neg - dx;
+            int rem = dx;
+            const int sx_hw = sx_bytes >> 1;
+            uint16_t *ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+            while ( 1 )
+            {
+              const uint32_t px = *ptr;
+              const uint32_t rb = (((px & 0x001Fu) << 3) | ((px & 0x7C00u) << 9)) * inv_a + rb_bias;
+              const uint32_t g  = (((px >> 2) & 0xF8u) * inv_a + g_bias) >> 6;
+              *ptr = (uint16_t)(((rb >> 11) & 0x001Fu) | (g & 0x03E0u) | ((rb >> 17) & 0x7C00u));
+              if ( rem-- < 1 )
+                break;
+              v29 += sx_bytes;
+              if ( err >= 0 )
+              {
+                err += step_pos;
+                v30 += sy;
+                ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+              }
+              else
+              {
+                err += step_neg;
+                ptr += sx_hw;
+              }
+            }
+          }
+        }
+        else
+        {
+          /* Hoisted generic fallback for non-RGB555 or alpha > 256 */
+          const _WORD * const lut_g = *(const _WORD * const *)&byte_5D4594[3804656];
+          const _WORD * const lut_b = *(const _WORD * const *)&byte_5D4594[3804664];
+          const _WORD * const lut_r = *(const _WORD * const *)&byte_5D4594[3804672];
+          const uint32_t mask_r  = *(const _WORD *)&byte_5D4594[3804364];
+          const uint32_t mask_g  = *(const _WORD *)&byte_5D4594[3804368];
+          const uint32_t mask_b  = *(const _WORD *)&byte_5D4594[3804372];
+          const uint32_t shift_r = byte_5D4594[3804376];
+          const uint32_t shift_g = byte_5D4594[3804380];
+          const uint32_t shift_b = byte_5D4594[3804384];
+          const int fg_r = (uint16_t)(mask_r & col) >> shift_r;
+          const int fg_g = (uint16_t)(mask_g & col) >> shift_g;
+          const int fg_b = (uint16_t)(mask_b & col) << shift_b;
+
+          if ( dx < dy )
+          {
+            const int step_neg = 2 * dx;
+            const int step_pos = 2 * (dx - dy);
+            int err = step_neg - dy;
+            int rem = dy;
+            while ( 1 )
+            {
+              uint16_t * const ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+              const uint16_t px = *ptr;
+              const int bg_g = (uint16_t)(mask_g & px) >> shift_g;
+              const int bg_r = (uint16_t)(mask_r & px) >> shift_r;
+              const int bg_b = (uint16_t)(mask_b & px) << shift_b;
+              *ptr = lut_g[(uint8_t)(((uint16_t)(alpha * (fg_g - bg_g)) >> 8) + bg_g)]
+                   | lut_r[(uint8_t)(((uint16_t)(alpha * (fg_r - bg_r)) >> 8) + bg_r)]
+                   | lut_b[(uint8_t)(((uint16_t)(alpha * (fg_b - bg_b)) >> 8) + bg_b)];
+              if ( rem-- < 1 )
+                break;
+              v30 += sy;
+              if ( err >= 0 )
+              {
+                err += step_pos;
+                v29 += sx_bytes;
+              }
+              else
+              {
+                err += step_neg;
+              }
+            }
+          }
+          else
+          {
+            const int step_neg = 2 * dy;
+            const int step_pos = 2 * (dy - dx);
+            int err = step_neg - dx;
+            int rem = dx;
+            const int sx_hw = sx_bytes >> 1;
+            uint16_t *ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+            while ( 1 )
+            {
+              const uint16_t px = *ptr;
+              const int bg_g = (uint16_t)(mask_g & px) >> shift_g;
+              const int bg_r = (uint16_t)(mask_r & px) >> shift_r;
+              const int bg_b = (uint16_t)(mask_b & px) << shift_b;
+              *ptr = lut_g[(uint8_t)(((uint16_t)(alpha * (fg_g - bg_g)) >> 8) + bg_g)]
+                   | lut_r[(uint8_t)(((uint16_t)(alpha * (fg_r - bg_r)) >> 8) + bg_r)]
+                   | lut_b[(uint8_t)(((uint16_t)(alpha * (fg_b - bg_b)) >> 8) + bg_b)];
+              if ( rem-- < 1 )
+                break;
+              v29 += sx_bytes;
+              if ( err >= 0 )
+              {
+                err += step_pos;
+                v30 += sy;
+                ptr = (uint16_t *)(uintptr_t)(v29 + row_ptrs[v30]);
+              }
+              else
+              {
+                err += step_neg;
+                ptr += sx_hw;
+              }
+            }
+          }
+        }
+        result = 1;
+      }
+      else
+      {
+        result = 1;
+      }
+    }
+  }
+  return result;
+#else
   int result; // eax
   int v2; // esi
   int v3; // ebx
@@ -62766,6 +64427,7 @@ LABEL_15:
     }
   }
   return result;
+#endif
 }
 
 //----- (0049ED80) --------------------------------------------------------
