@@ -32,6 +32,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,7 +150,14 @@ extern void nox_ctrl_inject_key_scancode(int sdl_scancode, int down);
 #define PT_TTL_MAX_MS         2000u
 #define PT_AIM_DIR_RADIUS     64.0f
 #define PT_RETRY_MS           10000u
+#define PT_REPLY_LEASE_MS     3000u
 #define PT_MAX_ALLOW          8
+
+/* Real 3DS soc:u CTRPollFD bitmasks (libctru <poll.h> misdefines POLLERR=0x08 / POLLNVAL=0x20). */
+#define PT_CTR_SOC_POLLRDNORM 0x01
+#define PT_CTR_SOC_POLLWRNORM 0x08
+#define PT_CTR_SOC_POLLERR    0x20
+#define PT_CTR_SOC_POLLNVAL   0x80
 
 enum { PT_UNINIT = 0, PT_DISABLED, PT_RETRY, PT_ACTIVE };
 
@@ -185,6 +193,7 @@ static pt_cfg_t   g_cfg;
 static int        g_sock = -1;
 static struct sockaddr_in g_reply_addr;
 static bool       g_have_reply_addr = false;
+static uint32_t   g_reply_until_ms = 0u;
 static uint32_t   g_tick;
 static uint32_t   g_seq;
 static bool       g_send_err_logged;
@@ -1202,6 +1211,32 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
         return; /* Passive reply-to-sender mode: wait until a peer pokes listen_port */
     }
     size_t len = (size_t)(ne - g_txbuf);
+
+    /* Guard sendto() with hardware CTR_SOC_POLL* masks: on real 3DS soc:u, socuipc_cmda
+     * can block inside svcSendSyncRequest even with O_NONBLOCK when the send queue is
+     * full or an ICMP Port Unreachable error is pending from a closed host UDP socket. */
+    struct pollfd pfd;
+    pfd.fd = g_sock;
+    pfd.events = PT_CTR_SOC_POLLWRNORM | PT_CTR_SOC_POLLRDNORM;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 0);
+    if (pr < 0 || (pfd.revents & PT_CTR_SOC_POLLNVAL))
+        return;
+    if (pfd.revents & PT_CTR_SOC_POLLERR) {
+        for (int k = 0; k < 4; ++k) {
+            uint8_t errbuf[64];
+            struct sockaddr_in errfrom;
+            socklen_t errfl = sizeof(errfrom);
+            (void)recvfrom(g_sock, errbuf, sizeof(errbuf), 0, (struct sockaddr *)&errfrom, &errfl);
+            pfd.revents = 0;
+            if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & PT_CTR_SOC_POLLERR))
+                break;
+        }
+        return;
+    }
+    if (!(pfd.revents & PT_CTR_SOC_POLLWRNORM))
+        return;
+
     if (sendto(g_sock, g_txbuf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0 && !g_send_err_logged) {
         g_send_err_logged = true;
         nox_3ds_net_log("[pt] sendto failed errno=%d (logged once)", errno);
@@ -1360,13 +1395,22 @@ static void apply_cfg_cmd(const nox_pt_cmd_t *c)
 
 static void drain_cmds(bool accept, uint32_t now_ms)
 {
-    for (int i = 0; i < PT_MAX_CMDS_PER_FRAME; ++i) {
+    int cmds_seen = 0;
+    for (int tries = 0; tries < PT_MAX_CMDS_PER_FRAME + 8 && cmds_seen < PT_MAX_CMDS_PER_FRAME; ++tries) {
         uint8_t buf[64];
         struct sockaddr_in from;
         socklen_t fl = sizeof(from);
         ssize_t n = recvfrom(g_sock, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fl);
-        if (n <= 0)
+        if (n < 0) {
+            int e = (errno > 0) ? errno : -errno;
+            if (e == 0 && n < -1)
+                e = -(int)n;
+            if (e == ECONNRESET || e == ECONNREFUSED || e == EHOSTUNREACH || e == ENETUNREACH)
+                continue; /* Drain transient ICMP Port/Host Unreachable errors */
             return; /* EAGAIN / nothing pending */
+        }
+        if (n == 0)
+            return;
         if (n != (ssize_t)sizeof(nox_pt_cmd_t))
             continue;
         if (!g_cfg.accept_any_src && !g_cfg.reply_to_sender &&
@@ -1376,7 +1420,9 @@ static void drain_cmds(bool accept, uint32_t now_ms)
         memcpy(&c, buf, sizeof(c));
         if (c.magic != NOX_PT_MAGIC_CMD || c.version != NOX_PT_CMD_VERSION)
             continue;
+        ++cmds_seen;
         if (g_cfg.reply_to_sender) {
+            g_reply_until_ms = now_ms + PT_REPLY_LEASE_MS;
             if (!g_have_reply_addr ||
                 g_reply_addr.sin_addr.s_addr != from.sin_addr.s_addr ||
                 g_reply_addr.sin_port != from.sin_port) {
@@ -1463,6 +1509,12 @@ void nox_pt_frame(void)
     }
     ++g_tick;
     uint32_t now_ms = nox_3ds_get_ticks_ms();
+    if (g_have_reply_addr && (int32_t)(now_ms - g_reply_until_ms) >= 0) {
+        g_have_reply_addr = false;
+        if (g_cfg.host_ip_be == 0)
+            drop_overrides();
+        nox_3ds_net_log("[pt] reply_to_sender lease expired");
+    }
 
     uint16_t flags = 0;
     bool menu_shell = rd_u32(OFF_MENU_SHELL) != 0;
@@ -1531,6 +1583,12 @@ void nox_pt_frame(void)
     }
     if (!map_loaded)
         pt_mtrk_reset(g_mtrk, PT_MTRK_SLOTS);
+    if (g_cfg.host_ip_be == 0 && !g_have_reply_addr) {
+        /* Passive mode with no active listener lease: pay 0.0 ms spatial-grid / socket cost. */
+        g_n_prev = 0;
+        pt_mtrk_reset(g_mtrk, PT_MTRK_SLOTS);
+        return;
+    }
     if ((g_tick % g_cfg.every) == 0) {
         /* MP without opt-in: header + local player only. In MP the viewport
          * and visibility clip is forced on regardless of cfg. */
@@ -1549,6 +1607,7 @@ void nox_pt_shutdown(void)
     nox_3ds_input_set_hook_world_aim(false, 0, 0);
     close_sock();
     g_have_reply_addr = false;
+    g_reply_until_ms = 0u;
     g_pt_state = PT_DISABLED;
     pt_gate_reset(&g_gate);
 }

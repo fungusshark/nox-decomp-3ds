@@ -826,11 +826,21 @@ def main(argv=None):
     if args.cmd == "listen":
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.bind((args.bind, args.port))
-        if args.poke:
-            s.sendto(encode_cmd("nop"), parse_hostport(args.poke))
+        poke_target = parse_hostport(args.poke) if args.poke else None
+        last_poke = 0.0
+        if poke_target:
+            s.settimeout(1.0)
+            s.sendto(encode_cmd("nop"), poke_target)
+            last_poke = time.monotonic()
         n = 0
         while True:
-            data, addr = s.recvfrom(RECV_BUF)
+            if poke_target and (time.monotonic() - last_poke) >= 1.0:
+                s.sendto(encode_cmd("nop"), poke_target)
+                last_poke = time.monotonic()
+            try:
+                data, addr = s.recvfrom(RECV_BUF)
+            except socket.timeout:
+                continue
             try:
                 st = decode_state(data)
             except ValueError as e:
