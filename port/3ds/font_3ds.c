@@ -19,6 +19,8 @@
 #include "perf_3ds.h"
 #include "nox_3ds_version.h"
 
+extern unsigned char byte_5D4594[];
+
 #ifndef NOX_3DS_VERSION_STR
 #define NOX_3DS_VERSION_STR "3ds-dev"
 #endif
@@ -206,17 +208,39 @@ static bool           s_stock_loaded[FONT_SLOTS];
 static int            s_stock_h[FONT_SLOTS] = { 10, 18, 12, 8 };
 static uint8_t        s_stock_w[FONT_SLOTS][FONT_GLYPH_COUNT];
 
+/* L1-resident 4,096-bit (512 B/screen = 1 KB total) Bloom filter guarding
+ * bit-15 probe retirement so non-overwritten background pixels skip the O(N)
+ * scan in 1 L1 cache hit without inflating queued_glyph_t or thrashing L1. */
+#define PROBE_BLOOM_WORDS 128u
+
 static queued_glyph_t s_queues[FONT_SCREENS][FONT_MAX_GLYPHS];
 static int            s_counts[FONT_SCREENS] = { 0, 0 };
+static int            s_resolved_upto[FONT_SCREENS] = { 0, 0 };
+static uint32_t       s_probe_bloom[FONT_SCREENS][PROBE_BLOOM_WORDS];
+
+static inline void reset_screen_glyphs(int screen)
+{
+    s_counts[screen] = 0;
+    memset(s_probe_bloom[screen], 0, sizeof(s_probe_bloom[screen]));
+}
+
+static inline uint32_t probe_bloom_bit(int x, int y)
+{
+    return (((uint32_t)(y * 641 + x)) * 2654435761u) >> 20;
+}
 
 #define UI_MAX_SCROLLBARS 24
 typedef struct {
     int16_t x, y, w, h;
+    int16_t probe0_x, probe0_y;
+    int16_t probe1_x, probe1_y;
     int32_t total_h, view_h, scroll_y;
     uint8_t highlighted;
+    uint8_t visible;
 } queued_sb_t;
 static queued_sb_t    s_sb_queues[FONT_SCREENS][UI_MAX_SCROLLBARS];
 static int            s_sb_counts[FONT_SCREENS] = { 0, 0 };
+static int            s_sb_resolved_upto[FONT_SCREENS] = { 0, 0 };
 
 static uint16_t normalize_crisp_char(uint16_t ch)
 {
@@ -359,8 +383,8 @@ bool nox_3ds_font_init(void)
     C3D_TexSetWrap(&s_atlas_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 
     s_atlas_inited = true;
-    s_counts[0] = 0;
-    s_counts[1] = 0;
+    reset_screen_glyphs(0);
+    reset_screen_glyphs(1);
     s_sb_counts[0] = 0;
     s_sb_counts[1] = 0;
     fprintf(stderr, "[font3ds] Smart auto-fit GPU font atlas prepared (%dx%d %s, default ON)\n",
@@ -406,8 +430,8 @@ void nox_3ds_font_shutdown(void)
     C3D_TexDelete(&s_atlas_tex);
     s_atlas_inited = false;
     s_atlas_uploaded = false;
-    s_counts[0] = 0;
-    s_counts[1] = 0;
+    reset_screen_glyphs(0);
+    reset_screen_glyphs(1);
     s_sb_counts[0] = 0;
     s_sb_counts[1] = 0;
 }
@@ -426,8 +450,8 @@ void nox_3ds_font_set_enabled(bool enabled)
     }
     s_fallback_depth = 0;
     s_shadow_depth = 0;
-    s_counts[0] = 0;
-    s_counts[1] = 0;
+    reset_screen_glyphs(0);
+    reset_screen_glyphs(1);
     s_sb_counts[0] = 0;
     s_sb_counts[1] = 0;
 }
@@ -476,8 +500,8 @@ void nox_3ds_font_toggle(void)
     ++s_font_generation;
     s_fallback_depth = 0;
     s_shadow_depth = 0;
-    s_counts[0] = 0;
-    s_counts[1] = 0;
+    reset_screen_glyphs(0);
+    reset_screen_glyphs(1);
     s_sb_counts[0] = 0;
     s_sb_counts[1] = 0;
     nox_3ds_swbuf_invalidate_bottom();
@@ -520,17 +544,23 @@ void nox_3ds_font_pop_fallback(bool force_software)
 void nox_3ds_font_clear_screen(int screen)
 {
     if (screen >= 0 && screen < FONT_SCREENS) {
-        s_counts[screen] = 0;
+        reset_screen_glyphs(screen);
+        s_resolved_upto[screen] = 0;
         s_sb_counts[screen] = 0;
+        s_sb_resolved_upto[screen] = 0;
     }
 }
 
 void nox_3ds_font_clear_all(void)
 {
-    s_counts[0] = 0;
-    s_counts[1] = 0;
+    reset_screen_glyphs(0);
+    reset_screen_glyphs(1);
+    s_resolved_upto[0] = 0;
+    s_resolved_upto[1] = 0;
     s_sb_counts[0] = 0;
     s_sb_counts[1] = 0;
+    s_sb_resolved_upto[0] = 0;
+    s_sb_resolved_upto[1] = 0;
 }
 
 void nox_3ds_ui_queue_scrollbar(int screen, int x, int y, int w, int h,
@@ -546,15 +576,58 @@ void nox_3ds_ui_queue_scrollbar(int screen, int x, int y, int w, int h,
     int cnt = s_sb_counts[screen];
     if (cnt >= UI_MAX_SCROLLBARS)
         return;
+
+    int p0x = x + w / 2;
+    int p0y = y + h / 3;
+    int p1x = x + w / 2;
+    int p1y = y + (2 * h) / 3;
+    uint16_t **sw_rows = *(uint16_t ***)&byte_5D4594[3798784];
+    int sw_w = *(int *)&byte_5D4594[3801784];
+    int sw_h = *(int *)&byte_5D4594[3801788];
+    if (sw_rows && sw_w > 0 && sw_h > 0) {
+        if (p0x < 0) p0x = 0;
+        if (p0x >= sw_w) p0x = sw_w - 1;
+        if (p0y < 0) p0y = 0;
+        if (p0y >= sw_h) p0y = sw_h - 1;
+        if (p1x < 0) p1x = 0;
+        if (p1x >= sw_w) p1x = sw_w - 1;
+        if (p1y < 0) p1y = 0;
+        if (p1y >= sw_h) p1y = sw_h - 1;
+        bool p0_cleared = ((sw_rows[p0y][p0x] & 0x8000u) == 0);
+        bool p1_cleared = ((sw_rows[p1y][p1x] & 0x8000u) == 0);
+        if ((p0_cleared || p1_cleared) && cnt > 0) {
+            for (int k = 0; k < cnt; ++k) {
+                queued_sb_t *prev = &s_sb_queues[screen][k];
+                if (p0_cleared) {
+                    if (prev->probe0_x == p0x && prev->probe0_y == p0y) prev->probe0_x = -1;
+                    if (prev->probe1_x == p0x && prev->probe1_y == p0y) prev->probe1_x = -1;
+                }
+                if (p1_cleared) {
+                    if (prev->probe0_x == p1x && prev->probe0_y == p1y) prev->probe0_x = -1;
+                    if (prev->probe1_x == p1x && prev->probe1_y == p1y) prev->probe1_x = -1;
+                }
+            }
+        }
+        sw_rows[p0y][p0x] |= 0x8000u;
+        sw_rows[p1y][p1x] |= 0x8000u;
+    } else {
+        p0x = p0y = p1x = p1y = -1;
+    }
+
     queued_sb_t *q = &s_sb_queues[screen][cnt];
     q->x = (int16_t)x;
     q->y = (int16_t)y;
     q->w = (int16_t)w;
     q->h = (int16_t)h;
+    q->probe0_x = (int16_t)p0x;
+    q->probe0_y = (int16_t)p0y;
+    q->probe1_x = (int16_t)p1x;
+    q->probe1_y = (int16_t)p1y;
     q->total_h = total_h;
     q->view_h = view_h;
     q->scroll_y = scroll_y;
     q->highlighted = highlighted ? 1u : 0u;
+    q->visible = 1u;
     s_sb_counts[screen] = cnt + 1;
 }
 
@@ -778,26 +851,33 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
     if (p1x >= sw_w) p1x = sw_w - 1;
     if (p1y >= sw_h) p1y = sw_h - 1;
 
-    if (sw_rows && p0y >= 0 && p0x >= 0 && p1y >= 0 && p1x >= 0) {
+    bool has_probes = (sw_rows && p0y >= 0 && p0x >= 0 && p1y >= 0 && p1x >= 0);
+    if (has_probes) {
         /* If bit 15 is currently clear at a probe pixel, an opaque software draw
-         * (e.g. a popup/modal background) has overwritten this pixel since any
-         * earlier glyph was queued. Retire matching probes on earlier glyphs BEFORE
-         * re-stamping 0x8000u so foreground text never resurrects occluded text. */
-        bool p0_cleared = ((sw_rows[p0y][p0x] & 0x8000u) == 0);
-        bool p1_cleared = ((sw_rows[p1y][p1x] & 0x8000u) == 0);
-        if ((p0_cleared || p1_cleared) && cnt > 0) {
+         * (e.g. a popup/modal background) may have overwritten this pixel since an
+         * earlier glyph was queued. Consult the 512 B Bloom filter first so fresh
+         * background pixels skip scanning earlier glyphs in 1 L1 cache hit. */
+        uint32_t b0 = probe_bloom_bit(p0x, p0y);
+        uint32_t b1 = probe_bloom_bit(p1x, p1y);
+        bool c0 = ((sw_rows[p0y][p0x] & 0x8000u) == 0)
+               && ((s_probe_bloom[screen][b0 >> 5] & (1u << (b0 & 31u))) != 0);
+        bool c1 = ((sw_rows[p1y][p1x] & 0x8000u) == 0)
+               && ((s_probe_bloom[screen][b1 >> 5] & (1u << (b1 & 31u))) != 0);
+        if ((c0 || c1) && cnt > 0) {
             queued_glyph_t *arr = s_queues[screen];
             for (int k = 0; k < cnt; ++k) {
-                if (p0_cleared) {
+                if (c0) {
                     if (arr[k].probe0_x == p0x && arr[k].probe0_y == p0y) arr[k].probe0_x = -1;
                     if (arr[k].probe1_x == p0x && arr[k].probe1_y == p0y) arr[k].probe1_x = -1;
                 }
-                if (p1_cleared) {
+                if (c1) {
                     if (arr[k].probe0_x == p1x && arr[k].probe0_y == p1y) arr[k].probe0_x = -1;
                     if (arr[k].probe1_x == p1x && arr[k].probe1_y == p1y) arr[k].probe1_x = -1;
                 }
             }
         }
+        s_probe_bloom[screen][b0 >> 5] |= (1u << (b0 & 31u));
+        s_probe_bloom[screen][b1 >> 5] |= (1u << (b1 & 31u));
         sw_rows[p0y][p0x] |= 0x8000u;
         sw_rows[p1y][p1x] |= 0x8000u;
     }
@@ -810,10 +890,17 @@ bool nox_3ds_font_enqueue_glyph(int screen, int font_slot, uint16_t ch,
     q->clip_t   = (int16_t)clip_t;
     q->clip_r   = (int16_t)clip_r;
     q->clip_b   = (int16_t)clip_b;
-    q->probe0_x = (int16_t)p0x;
-    q->probe0_y = (int16_t)p0y;
-    q->probe1_x = (int16_t)p1x;
-    q->probe1_y = (int16_t)p1y;
+    if (has_probes) {
+        q->probe0_x = (int16_t)p0x;
+        q->probe0_y = (int16_t)p0y;
+        q->probe1_x = (int16_t)p1x;
+        q->probe1_y = (int16_t)p1y;
+    } else {
+        q->probe0_x = -1;
+        q->probe0_y = -1;
+        q->probe1_x = -1;
+        q->probe1_y = -1;
+    }
     q->rgb555   = rgb555;
     q->tier     = (uint8_t)TIER_CRISP;
     q->clip_en  = clip_enabled ? 1u : 0u;
@@ -829,28 +916,65 @@ void nox_3ds_font_resolve_occlusion(int screen, uint16_t **sw_rows, int sw_w, in
     if (screen < 0 || screen >= FONT_SCREENS || !sw_rows)
         return;
     int cnt = s_counts[screen];
-    queued_glyph_t *arr = s_queues[screen];
+    int start = s_resolved_upto[screen];
+    if (start < 0) start = 0;
+    if (start < cnt) {
+        queued_glyph_t *arr = s_queues[screen];
 
-    for (int i = 0; i < cnt; ++i) {
-        queued_glyph_t *q = &arr[i];
-        bool ok = false;
-        if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h) {
-            if (sw_rows[q->probe0_y][q->probe0_x] & 0x8000u)
-                ok = true;
+        for (int i = start; i < cnt; ++i) {
+            queued_glyph_t *q = &arr[i];
+            bool ok = false;
+            if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h) {
+                if (sw_rows[q->probe0_y][q->probe0_x] & 0x8000u)
+                    ok = true;
+            }
+            if (!ok && q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h) {
+                if (sw_rows[q->probe1_y][q->probe1_x] & 0x8000u)
+                    ok = true;
+            }
+            q->visible = ok ? 1u : 0u;
         }
-        if (!ok && q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h) {
-            if (sw_rows[q->probe1_y][q->probe1_x] & 0x8000u)
-                ok = true;
+
+        for (int i = start; i < cnt; ++i) {
+            queued_glyph_t *q = &arr[i];
+            if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h)
+                sw_rows[q->probe0_y][q->probe0_x] &= 0x7FFFu;
+            if (q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h)
+                sw_rows[q->probe1_y][q->probe1_x] &= 0x7FFFu;
         }
-        q->visible = ok ? 1u : 0u;
+        s_resolved_upto[screen] = cnt;
     }
 
-    for (int i = 0; i < cnt; ++i) {
-        queued_glyph_t *q = &arr[i];
-        if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h)
-            sw_rows[q->probe0_y][q->probe0_x] &= 0x7FFFu;
-        if (q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h)
-            sw_rows[q->probe1_y][q->probe1_x] &= 0x7FFFu;
+    int sb_cnt = s_sb_counts[screen];
+    int sb_start = s_sb_resolved_upto[screen];
+    if (sb_start < 0) sb_start = 0;
+    if (sb_start < sb_cnt) {
+        queued_sb_t *sb_arr = s_sb_queues[screen];
+        for (int i = sb_start; i < sb_cnt; ++i) {
+            queued_sb_t *q = &sb_arr[i];
+            if (q->probe0_x < 0 && q->probe1_x < 0) {
+                q->visible = 1u;
+                continue;
+            }
+            bool ok = false;
+            if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h) {
+                if (sw_rows[q->probe0_y][q->probe0_x] & 0x8000u)
+                    ok = true;
+            }
+            if (!ok && q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h) {
+                if (sw_rows[q->probe1_y][q->probe1_x] & 0x8000u)
+                    ok = true;
+            }
+            q->visible = ok ? 1u : 0u;
+        }
+        for (int i = sb_start; i < sb_cnt; ++i) {
+            queued_sb_t *q = &sb_arr[i];
+            if (q->probe0_x >= 0 && q->probe0_x < sw_w && q->probe0_y >= 0 && q->probe0_y < sw_h)
+                sw_rows[q->probe0_y][q->probe0_x] &= 0x7FFFu;
+            if (q->probe1_x >= 0 && q->probe1_x < sw_w && q->probe1_y >= 0 && q->probe1_y < sw_h)
+                sw_rows[q->probe1_y][q->probe1_x] &= 0x7FFFu;
+        }
+        s_sb_resolved_upto[screen] = sb_cnt;
     }
 }
 
@@ -1178,6 +1302,8 @@ void nox_3ds_font_render_screen(int screen,
         u32 track_rim  = C2D_Color32(72, 54, 28, (u8)(220.0f * g_mul));
         for (int i = 0; i < sb_cnt; ++i) {
             const queued_sb_t *q = &sb_arr[i];
+            if (!q->visible)
+                continue;
             int px = (int)floorf(draw_x + (float)(q->x - crop_x) * scale_x + 0.5f);
             int py = (int)floorf(draw_y + (float)(q->y - crop_y) * scale_y + 0.5f);
             int pw = (int)floorf((float)q->w * scale_x + 0.5f);

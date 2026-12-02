@@ -166,8 +166,18 @@ void CONNECT_PREPARE (sm_args_t *args)
   v1[87] = byte_5D4594[2661907];
   v1[67] = byte_5D4594[2661959];
   sub_48D740();
-  nox_write_u32(&Data[97], (uint32_t)v5);
-  nox_write_u32(&Data[101], (uint32_t)v4);
+#ifdef __3DS__
+  if ( !sub_40A5C0(1) )
+  {
+    nox_write_u32(&Data[97], (uint32_t)NOX_3DS_VP_W);
+    nox_write_u32(&Data[101], (uint32_t)NOX_3DS_VP_H);
+  }
+  else
+#endif
+  {
+    nox_write_u32(&Data[97], (uint32_t)v5);
+    nox_write_u32(&Data[101], (uint32_t)v4);
+  }
   sub_420120(&Data[105]);
   if ( !sub_43AF70() )
     sub_40E0D0((int)&Data[105], (LPCSTR)&byte_587000[86344], 0);

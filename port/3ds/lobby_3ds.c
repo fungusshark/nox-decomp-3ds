@@ -126,10 +126,9 @@ static void netlog_ensure_init(void)
 
 void nox_3ds_net_log(const char *fmt, ...)
 {
-    if (!fmt)
-        return;
-
     netlog_ensure_init();
+    if (!g_netlog_file_enabled || !fmt)
+        return;
 
     char msg[512];
     va_list ap;
@@ -150,9 +149,6 @@ void nox_3ds_net_log(const char *fmt, ...)
     /* Emit directly via kernel debug SVC instead of fprintf(stderr, ...) so Core 2
      * never touches newlib FILE* / _GLOBAL_REENT->__sglue while Core 0 runs fflush(NULL). */
     svcOutputDebugString(line, (s32)line_len);
-
-    if (!g_netlog_file_enabled)
-        return;
 
     RecursiveLock_Lock(&g_netlog_lock);
     if (g_netlog_bytes < NOX_3DS_NET_LOG_CAP) {

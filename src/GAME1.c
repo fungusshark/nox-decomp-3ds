@@ -13405,35 +13405,45 @@ int __cdecl sub_40ED40(int a1, int a2)
 //----- (0040ED60) --------------------------------------------------------
 unsigned __int8 *__cdecl sub_40ED60(int a1, unsigned int a2, _DWORD *a3)
 {
-#ifdef __3DS__
-  int ***v3;
-  unsigned int v4;
-  int **v5;
-  unsigned int v6;
+  int ***v3; // ebp
+  int v4; // ebx
+  int **v5; // eax
+  unsigned int v6; // edx
+#ifndef __3DS__
+  unsigned __int8 *v7; // edi
+  unsigned __int8 *result; // eax
+#endif
 
+#ifdef __3DS__
   v3 = *(int ****)&byte_5D4594[4 * (a1 + 32 * a2) + 210036];
   v4 = 0;
+  if ( !v3 || !*v3 )
+  {
+    byte_5D4594[207988] = 0;
+    *a3 = 0;
+    return &byte_5D4594[207988];
+  }
+  uint32_t pkt_cap = sub_40A5C0(1) ? 0x800u : NOX_NET_MAX_PACKET_PAYLOAD;
   v5 = sub_420A90(v3, &a2);
   if ( v5 )
   {
     v6 = a2;
     while ( 1 )
     {
-      memcpy(&byte_5D4594[207988 + v4], v5, v6);
+      if ( (uint32_t)v4 + v6 <= 0x800u )
+        memcpy(&byte_5D4594[v4 + 207988], v5, v6);
       v4 += v6;
+      if ( !*v3 )
+        break;
+      uint32_t next_len = (uint32_t)(uintptr_t)(*v3)[1];
+      if ( v4 > 0 && (uint32_t)v4 + next_len > pkt_cap )
+        break;
       v5 = sub_420A90(v3, &a2);
       if ( !v5 )
         break;
       v6 = a2;
-      if ( a2 + v4 > 0x800u )
-      {
-        if ( v4 < 0x800u )
-          byte_5D4594[207988 + v4] = 0;
-        *a3 = v4;
-        return &byte_5D4594[207988];
-      }
     }
-    if ( v4 < 0x800u )
+    if ( (uint32_t)v4 < 0x800u )
       byte_5D4594[207988 + v4] = 0;
     *a3 = v4;
     return &byte_5D4594[207988];
@@ -13442,13 +13452,6 @@ unsigned __int8 *__cdecl sub_40ED60(int a1, unsigned int a2, _DWORD *a3)
   *a3 = 0;
   return &byte_5D4594[207988];
 #else
-  int ***v3; // ebp
-  int v4; // ebx
-  int **v5; // eax
-  unsigned int v6; // edx
-  unsigned __int8 *v7; // edi
-  unsigned __int8 *result; // eax
-
   v3 = *(int ****)&byte_5D4594[4 * (a1 + 32 * a2) + 210036];
   v4 = 0;
   memset(&byte_5D4594[207988], 0, 0x800u);
@@ -13489,6 +13492,28 @@ int __cdecl sub_40EE10(unsigned int a1, int a2, unsigned int a3)
 {
   unsigned __int8 *v3; // eax
 
+#ifdef __3DS__
+  unsigned int qtype = a3;
+  unsigned int out_len = 0;
+  v3 = sub_40ED60(a2, qtype, &out_len);
+  if ( !v3 || out_len == 0 )
+  {
+    sub_5528B0(a1, 1);
+    return 1;
+  }
+  for ( int iter = 0; ; )
+  {
+    sub_552640(a1, v3, (signed int)out_len, 0);
+    sub_5528B0(a1, 1);
+    if ( ++iter >= 4 )
+      break;
+    out_len = 0;
+    v3 = sub_40ED60(a2, qtype, &out_len);
+    if ( !v3 || out_len == 0 )
+      break;
+  }
+  return 1;
+#else
   v3 = sub_40ED60(a2, a3, &a3);
   if ( v3 )
   {
@@ -13496,6 +13521,7 @@ int __cdecl sub_40EE10(unsigned int a1, int a2, unsigned int a3)
     sub_5528B0(a1, 1);
   }
   return 1;
+#endif
 }
 
 //----- (0040EE60) --------------------------------------------------------
@@ -21375,6 +21401,40 @@ char *__cdecl sub_417040(int a1)
   int v1; // ecx
   unsigned __int8 *v2; // eax
 
+#ifdef __3DS__
+  static uint8_t s_pnc_slot[64][2];
+  if ( a1 )
+  {
+    uint32_t idx = ((uint32_t)a1 ^ ((uint32_t)a1 >> 6)) & 63u;
+    uint32_t s0 = s_pnc_slot[idx][0];
+    if ( s0 < 32u && *(_DWORD *)&byte_5D4594[4828u * s0 + 373872] && *(_DWORD *)&byte_5D4594[4828u * s0 + 373840] == a1 )
+    {
+      byte_5D4594[4828u * s0 + 373844] = (uint8_t)s0;
+      return (char *)&byte_5D4594[4828u * s0 + 371780];
+    }
+    uint32_t s1 = s_pnc_slot[idx][1];
+    if ( s1 < 32u && *(_DWORD *)&byte_5D4594[4828u * s1 + 373872] && *(_DWORD *)&byte_5D4594[4828u * s1 + 373840] == a1 )
+    {
+      s_pnc_slot[idx][1] = (uint8_t)s0;
+      s_pnc_slot[idx][0] = (uint8_t)s1;
+      byte_5D4594[4828u * s1 + 373844] = (uint8_t)s1;
+      return (char *)&byte_5D4594[4828u * s1 + 371780];
+    }
+    v1 = 0;
+    v2 = &byte_5D4594[373840];
+    while ( !*((_DWORD *)v2 + 8) || *(_DWORD *)v2 != a1 )
+    {
+      v2 += 4828;
+      ++v1;
+      if ( (int)v2 >= (int)&byte_5D4594[528336] )
+        return 0;
+    }
+    s_pnc_slot[idx][1] = (uint8_t)s0;
+    s_pnc_slot[idx][0] = (uint8_t)v1;
+    byte_5D4594[4828 * v1 + 373844] = v1;
+    return (char *)&byte_5D4594[4828 * v1 + 371780];
+  }
+#endif
   v1 = 0;
   v2 = &byte_5D4594[373840];
   while ( !*((_DWORD *)v2 + 8) || *(_DWORD *)v2 != a1 )
@@ -46662,8 +46722,18 @@ int __cdecl sub_435A10(signed int *a1)
   v1[87] = byte_5D4594[2661907];
   v1[67] = byte_5D4594[2661959];
   sub_48D740();
-  nox_write_u32(&Data[97], (uint32_t)v5);
-  nox_write_u32(&Data[101], (uint32_t)v4);
+#ifdef __3DS__
+  if ( !sub_40A5C0(1) )
+  {
+    nox_write_u32(&Data[97], (uint32_t)NOX_3DS_VP_W);
+    nox_write_u32(&Data[101], (uint32_t)NOX_3DS_VP_H);
+  }
+  else
+#endif
+  {
+    nox_write_u32(&Data[97], (uint32_t)v5);
+    nox_write_u32(&Data[101], (uint32_t)v4);
+  }
   sub_420120(&Data[105]);
   if ( !sub_43AF70() )
     sub_40E0D0((int)&Data[105], (LPCSTR)&byte_587000[86344], 0);
@@ -48519,16 +48589,20 @@ int sub_4379F0()
           _DWORD *b3 = sub_46B0C0(root, 10050);
           _DWORD *b4 = sub_46B0C0(root, 10051);
           int bx = lst ? (int)lst[4] : 220;
-          if ( c0 ) { sub_46A9B0(c0, 16,  c0[5]); sub_46AB20(c0, 104, c0[3]); }
-          if ( c1 ) { sub_46A9B0(c1, 120, c1[5]); sub_46AB20(c1, 54,  c1[3]); }
-          if ( c2 ) { sub_46A9B0(c2, 174, c2[5]); sub_46AB20(c2, 78,  c2[3]); }
-          if ( c3 ) { sub_46A9B0(c3, 252, c3[5]); sub_46AB20(c3, 48,  c3[3]); }
-          if ( c4 ) { sub_46A9B0(c4, 300, c4[5]); sub_46AB20(c4, 92,  c4[3]); }
-          if ( b0 ) { sub_46A9B0(b0, bx + 16,  b0[5]); sub_46AB20(b0, 66, b0[3]); }
-          if ( b1 ) { sub_46A9B0(b1, bx + 120, b1[5]); sub_46AB20(b1, 52, b1[3]); }
-          if ( b2 ) { sub_46A9B0(b2, bx + 174, b2[5]); sub_46AB20(b2, 62, b2[3]); }
-          if ( b3 ) { sub_46A9B0(b3, bx + 252, b3[5]); sub_46AB20(b3, 46, b3[3]); }
-          if ( b4 ) { sub_46A9B0(b4, bx + 300, b4[5]); sub_46AB20(b4, 62, b4[3]); }
+          /* Inner black frame spans gx=216..599 (384px, bx=220). Keep symmetric
+           * 8px (4 phys px) side margins (x_rel=4..372, gx=224..592) so neither
+           * the 56px header plaques nor the row highlight bar overlap the frame,
+           * give Name +18px width, and separate all 5 header plaques cleanly. */
+          if ( c0 ) { sub_46A9B0(c0, 4,   c0[5]); sub_46AB20(c0, 122, c0[3]); }
+          if ( c1 ) { sub_46A9B0(c1, 126, c1[5]); sub_46AB20(c1, 62,  c1[3]); }
+          if ( c2 ) { sub_46A9B0(c2, 188, c2[5]); sub_46AB20(c2, 66,  c2[3]); }
+          if ( c3 ) { sub_46A9B0(c3, 254, c3[5]); sub_46AB20(c3, 62,  c3[3]); }
+          if ( c4 ) { sub_46A9B0(c4, 316, c4[5]); sub_46AB20(c4, 56,  c4[3]); }
+          if ( b0 ) { sub_46A9B0(b0, bx + 4,   b0[5]); sub_46AB20(b0, 56, b0[3]); }
+          if ( b1 ) { sub_46A9B0(b1, bx + 126, b1[5]); sub_46AB20(b1, 56, b1[3]); }
+          if ( b2 ) { sub_46A9B0(b2, bx + 188, b2[5]); sub_46AB20(b2, 56, b2[3]); }
+          if ( b3 ) { sub_46A9B0(b3, bx + 254, b3[5]); sub_46AB20(b3, 56, b3[3]); }
+          if ( b4 ) { sub_46A9B0(b4, bx + 316, b4[5]); sub_46AB20(b4, 56, b4[3]); }
           nox_3ds_ui_scroll_register_listbox_group(c0, c1, c2, c3, c4);
 
           _DWORD *pop = *(_DWORD **)&byte_5D4594[815000];
@@ -51886,6 +51960,36 @@ int __cdecl sub_43C8F0(int a1, int a2, int a3)
   char v9[5]; // [esp+14h] [ebp-8h]
 
   v3 = sub_476F80();
+#ifdef __3DS__
+  {
+    int ov_wx = 0, ov_wy = 0;
+    if ( nox_3ds_input_get_spell_pin(&ov_wx, &ov_wy) )
+    {
+      if ( ov_wx < 1 ) ov_wx = 1;
+      if ( ov_wx > 65534 ) ov_wx = 65534;
+      if ( ov_wy < 1 ) ov_wy = 1;
+      if ( ov_wy > 65534 ) ov_wy = 65534;
+      a2 = ov_wx;
+      a3 = ov_wy;
+      v3 = 0; /* never let hovered entity override pinned spell world Y */
+    }
+    else if ( nox_3ds_input_get_smart_cast_world(&ov_wx, &ov_wy) )
+    {
+      if ( ov_wx < 1 ) ov_wx = 1;
+      if ( ov_wx > 65534 ) ov_wx = 65534;
+      if ( ov_wy < 1 ) ov_wy = 1;
+      if ( ov_wy > 65534 ) ov_wy = 65534;
+      a2 = ov_wx;
+      a3 = ov_wy;
+      v3 = 0; /* never let nearby hovered item/NPC clobber Smart Cast target Y */
+    }
+    else if ( nox_3ds_input_get_net_cursor_override(&ov_wx, &ov_wy) )
+    {
+      a2 = ov_wx;
+      a3 = ov_wy;
+    }
+  }
+#endif
   v4 = sub_42CD50(&v8);
   if ( !(_BYTE)v8 )
     return 1;
@@ -53547,6 +53651,9 @@ LABEL_24:
         v28[3] = *(_DWORD *)&byte_5D4594[3807120];
         v28[8] = *(_DWORD *)&byte_5D4594[3805496];
         v28[9] = *(_DWORD *)&byte_5D4594[3807120];
+        /* Resolve UI text occlusion BEFORE menu particles draw so additive embers
+         * never clear bit-15 sentinels and cull native text characters behind them. */
+        nox_3ds_swbuf_resolve_bottom_occlusion();
         sub_431720(v28);
         {
           int want_bot_cursor = do_present && nox_3ds_input_is_bottom_touch_active();
@@ -53638,6 +53745,7 @@ LABEL_24:
         nox_3ds_set_top_render_active(sub_43C700() && !(*(_DWORD *)&byte_5D4594[2650636] & 0x40000));
         sub_437180();
         v25 = (int *)sub_437250();
+        nox_3ds_swbuf_resolve_bottom_occlusion();
         sub_431720(v25);
 
         if ( do_present )
@@ -53650,6 +53758,7 @@ LABEL_24:
 
         if ( do_present && world_mode &&
              (nox_3ds_input_is_ranged_aim_held() ||
+              (nox_3ds_input_is_cstick_or_r_active() && nox_3ds_input_is_cpad_move_active()) ||
               nox_3ds_input_is_touch_move_active() ||
               ((nox_3ds_get_world_cursor_id() != 0 && nox_3ds_get_world_cursor_id() != 14) &&
                !nox_3ds_input_is_bottom_touch_frame())) )
@@ -53665,6 +53774,11 @@ LABEL_24:
           }
           if ( nox_3ds_input_is_ranged_aim_held() && (aim_cid == 0 || aim_cid == 14) )
             aim_cid = 5; /* CursorTarget unless hovering an item or interactable object */
+          else if ( !nox_3ds_input_is_ranged_aim_held() &&
+                    nox_3ds_input_is_cstick_or_r_active() &&
+                    nox_3ds_input_is_cpad_move_active() &&
+                    aim_cid == 0 )
+            aim_cid = 14; /* Directional movement arrow cursor when moving + aiming with C-Stick */
           gm->field_0 = aim_x;
           gm->field_4 = aim_y;
           *(_DWORD *)&byte_5D4594[1097200] = aim_cid;
@@ -53714,9 +53828,11 @@ LABEL_24:
         }
         nox_3ds_set_top_render_active(false);
         t_top_end = nox_3ds_get_perf_counter();
+        nox_3ds_net_pump_rx();
 
         /* --- Pass 2: Bottom Screen (Secondary SW buffer -> 320x240) --- */
         {
+          uint64_t t_bot_start = nox_3ds_get_perf_counter();
           const nox_3ds_input_t *in3ds = nox_3ds_input_get();
           int minimap_on = ((byte_5D4594[1096424] & 1)
                             && *(_DWORD *)&byte_5D4594[1556112] != 1
@@ -53846,9 +53962,10 @@ LABEL_24:
               t3ds_sim_ticks,
               t3ds_drw_ticks + (t_cnv0 - t_wld0),
               t_top_end - t_cnv0,
-              t_bot_end - t_top_end
+              t_bot_end - t_bot_start
             );
           }
+          nox_3ds_net_pump_rx();
         }
       }
 
