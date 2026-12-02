@@ -114,7 +114,8 @@ void     nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b
 bool     nox_3ds_set_top_viewport_width(int vp_w);
 void     nox_3ds_set_textured_floors(bool enabled);
 bool     nox_3ds_get_textured_floors(void);
-void     nox_3ds_perf_note_subphases(uint64_t wld_ticks, uint64_t cnv_ticks, uint64_t bot_ticks);
+void     nox_3ds_perf_note_subphases(uint64_t sim_ticks, uint64_t drw_ticks,
+                                     uint64_t cnv_ticks, uint64_t bot_ticks);
 void     nox_3ds_apply_o3ds_fast_gfx(void);
 bool     nox_3ds_migrate_o3ds_fast_gfx_once(void);
 
@@ -240,6 +241,11 @@ void nox_3ds_swbuf_begin_bottom(uint16_t clear_rgb555);
 void nox_3ds_swbuf_end_bottom(void);
 void nox_3ds_swbuf_invalidate_bottom(void);
 bool nox_3ds_swbuf_reuse_bottom(void);
+void nox_3ds_bot_reset_dirty(void);
+void nox_3ds_bot_note_cursor_blit(int h);
+void nox_3ds_bot_fast_begin(uint16_t *swbuf, int w, int h, uint16_t clear_rgb555);
+int  nox_3ds_bot_fast_end(uint16_t * const *swrows, int w, int h,
+                          void *dst_pixels, int dst_pitch);
 bool nox_3ds_is_bottom_swbuf_active(void);
 void nox_3ds_set_top_render_active(bool active);
 bool nox_3ds_is_top_render_active(void);

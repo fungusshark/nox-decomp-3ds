@@ -47012,7 +47012,7 @@ int sub_436100()
       v6 = *(_DWORD *)&byte_5D4594[811068];
     }
 #ifdef __3DS__
-    /* Keep isometric world viewport at centered 5:3 (400x240 native 1:1 on O3DS, 640x384 on N3DS) */
+    /* Keep isometric world viewport at centered 5:3 (640x384 default, live-switchable via NOX_PT_OP_CFG) */
     {
       int vp_l, vp_t, vp_r, vp_b, vp_w, vp_h;
       nox_3ds_get_top_viewport(&vp_l, &vp_t, &vp_r, &vp_b, &vp_w, &vp_h);
@@ -53280,6 +53280,10 @@ void mainloop()
 
   DWORD cur_tick;
   static DWORD last_tick;
+#ifdef __3DS__
+  uint64_t t3ds_sim_ticks = 0;
+  uint64_t t3ds_drw_ticks = 0;
+#endif
 
   if (mainloop_enter)
   {
@@ -53329,9 +53333,16 @@ map_loaded:
     sub_435770();
 #ifdef __3DS__
     nox_3ds_font_clear_screen(NOX_3DS_SWBUF_TOP);
-#endif
+    {
+      uint64_t t3ds_sim0 = nox_3ds_get_perf_counter();
+      if ( !(*(int (**)(void))&byte_5D4594[816388])() )
+        goto done;
+      t3ds_sim_ticks = nox_3ds_get_perf_counter() - t3ds_sim0;
+    }
+#else
     if ( !(*(int (**)(void))&byte_5D4594[816388])() )
       goto done;
+#endif
     sub_435780();
     sub_435740();
     sub_430880(1);
@@ -53343,8 +53354,17 @@ map_loaded:
       sub_46B6B0(v0);
       v0 = (unsigned __int8 *)(*(_DWORD *)&byte_5D4594[2618912] + 8);
     }
+#ifdef __3DS__
+    {
+      uint64_t t3ds_cli0 = nox_3ds_get_perf_counter();
+      if ( !(*(int (**)(void))&byte_5D4594[816396])() )
+        goto done;
+      t3ds_drw_ticks = nox_3ds_get_perf_counter() - t3ds_cli0;
+    }
+#else
     if ( !(*(int (**)(void))&byte_5D4594[816396])() )
       goto done;
+#endif
     sub_430880(0);
     if ( !(*(int (**)(void))&byte_5D4594[816392])() )
       goto done;
@@ -53456,6 +53476,10 @@ LABEL_24:
     {
 #ifdef __3DS__
       static int s_bot_was_gameplay = 0;
+      static int s_prev_ui_drawer_open = 0;
+      static int s_prev_minimap_on = -1;
+      static int s_last_bot_hp = -1;
+      static int s_last_bot_mp = -1;
       static unsigned int s_bot_idle_tick = 0;
       int do_present = (!(*(_DWORD *)&byte_5D4594[2650636] & 0x40000)
                         || (byte_5D4594[2650637] & 1)
@@ -53463,7 +53487,11 @@ LABEL_24:
       nox_3ds_font_set_show_version(*(_DWORD *)&byte_5D4594[815132] != 0);
       if ( *(_DWORD *)&byte_5D4594[815132] )
       {
+        uint64_t t_m_top0 = nox_3ds_get_perf_counter();
+        uint64_t t_m_cnv_ticks = 0;
         s_bot_was_gameplay = 0;
+        s_prev_ui_drawer_open = 0;
+        s_prev_minimap_on = -1;
         /* ================================================================
          * MAIN MENU DUAL-SCREEN SPLIT:
          *  - Top Screen (400x240):    Nox Title Splash (captured from legal.wnd)
@@ -53482,8 +53510,10 @@ LABEL_24:
             {
               /* Render legal.wnd (Nox Title Splash) onto Top Screen and cache it */
               sub_46C370(legal_wnd);
+              uint64_t t_c0 = nox_3ds_get_perf_counter();
               sub_4AD170();
               nox_3ds_capture_top_splash();
+              t_m_cnv_ticks = nox_3ds_get_perf_counter() - t_c0;
             }
             else
             {
@@ -53493,11 +53523,17 @@ LABEL_24:
                 sub_46C2E0();
                 nox_3ds_set_gui_filter(NOX_3DS_GUI_ALL);
               }
+              uint64_t t_c0 = nox_3ds_get_perf_counter();
               sub_4AD170();
+              t_m_cnv_ticks = nox_3ds_get_perf_counter() - t_c0;
             }
           }
           nox_3ds_set_top_crop(0, 0, NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H, true);
         }
+        uint64_t t_m_bot0 = nox_3ds_get_perf_counter();
+        uint64_t m_top_total = t_m_bot0 - t_m_top0;
+        if ( m_top_total > t_m_cnv_ticks )
+          t3ds_drw_ticks += (m_top_total - t_m_cnv_ticks);
 
         nox_3ds_swbuf_begin_bottom(0);
         if ( !*(_DWORD *)&byte_5D4594[1556112] )
@@ -53530,10 +53566,21 @@ LABEL_24:
           else if ( do_present )
             nox_3ds_skip_default_cursor_blit();
         }
+        nox_3ds_perf_note_subphases(
+          t3ds_sim_ticks,
+          t3ds_drw_ticks,
+          t_m_cnv_ticks,
+          nox_3ds_get_perf_counter() - t_m_bot0
+        );
       }
       else if ( !sub_43C700() )
       {
+        uint64_t t_s_top0 = nox_3ds_get_perf_counter();
+        uint64_t t_s_cnv0 = t_s_top0;
+        uint64_t t_s_bot0 = t_s_top0;
         s_bot_was_gameplay = 0;
+        s_prev_ui_drawer_open = 0;
+        s_prev_minimap_on = -1;
         /* ================================================================
          * TITLE / SPLASH SCREEN (pre-MainMenu, e.g. legal.wnd):
          *  - Top Screen (400x240):    Full Nox Title Splash (cached for Main Menu Top Screen)
@@ -53548,20 +53595,28 @@ LABEL_24:
           nox_3ds_set_gui_filter(NOX_3DS_GUI_ALL);
           sub_46C2E0();
         }
+        t_s_cnv0 = nox_3ds_get_perf_counter();
         if ( do_present )
         {
           sub_4AD170();
           nox_3ds_capture_top_splash();
           nox_3ds_set_top_crop(0, 0, NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H, true);
         }
+        t_s_bot0 = nox_3ds_get_perf_counter();
         nox_3ds_swbuf_begin_bottom(NOX_3DS_BOT_BG_RGB555);
         nox_3ds_swbuf_end_bottom();
+        nox_3ds_perf_note_subphases(
+          t3ds_sim_ticks,
+          t3ds_drw_ticks + (t_s_cnv0 - t_s_top0),
+          t_s_bot0 - t_s_cnv0,
+          nox_3ds_get_perf_counter() - t_s_bot0
+        );
       }
       else
       {
         /* ================================================================
          * GAMEPLAY DUAL-SCREEN SPLIT:
-         *  - Top Screen (400x240 native 1:1): Isometric world, speech bubbles,
+         *  - Top Screen (640x384 -> 400x240): Isometric world, speech bubbles,
          *    world particles, world status toasts, chapter banner, C-Stick aim reticle
          *  - Bottom Screen (320x240): Minimap, HUD, Inventory, Spellbook,
          *    Pause/Dialogs, dragged item/spell & UI hover tooltips
@@ -53679,26 +53734,37 @@ LABEL_24:
                           && (nox_3ds_input_is_bottom_touch_active()
                               || (in3ds && (in3ds->touch_active || in3ds->touch_down
                                             || in3ds->touch_up))));
+          int ui_transition = (ui_drawer_open != s_prev_ui_drawer_open)
+                              || (minimap_on != s_prev_minimap_on);
           int bot_interactive = (!s_bot_was_gameplay
                                  || !world_mode
                                  || ui_drawer_open
+                                 || ui_transition
                                  || sub_477600()
-                                 || ui_touch
-                                 || (in3ds && in3ds->keys_down != 0));
+                                 || ui_touch);
+          int cur_hp = *(_DWORD *)&byte_5D4594[1093040];
+          int cur_mp = *(_DWORD *)&byte_5D4594[1093060];
           int skip_bot = 0;
           s_bot_was_gameplay = 1;
           if ( do_present && !bot_interactive )
           {
-            /* Throttle idle Bottom-screen HUD + minimap redraws:
-             * 15 Hz (every 2nd frame) on New 3DS, 10 Hz (every 3rd frame) on Old 3DS. */
-            unsigned int bot_period = nox_3ds_get_state()->is_new_3ds ? 2u : 3u;
+            /* Throttle idle gameplay Bottom-screen HUD + minimap redraws:
+             *  - New 3DS: 15 Hz (every 2nd frame)
+             *  - Old 3DS:  6 Hz (every 5th frame), or 10 Hz (every 3rd frame cap)
+             *    when player HP/MP changed since the last Bottom draw. */
             ++s_bot_idle_tick;
-            if ( (s_bot_idle_tick % bot_period) != 0u )
-              skip_bot = 1;
-          }
-          else
-          {
-            s_bot_idle_tick = 0;
+            if ( nox_3ds_get_state()->is_new_3ds )
+            {
+              if ( s_bot_idle_tick < 2u )
+                skip_bot = 1;
+            }
+            else
+            {
+              int hp_mp_changed = (cur_hp != s_last_bot_hp) || (cur_mp != s_last_bot_mp);
+              unsigned int bot_period = hp_mp_changed ? 3u : 5u;
+              if ( s_bot_idle_tick < bot_period )
+                skip_bot = 1;
+            }
           }
 
           if ( skip_bot && nox_3ds_swbuf_reuse_bottom() )
@@ -53707,6 +53773,11 @@ LABEL_24:
           }
           else
           {
+            s_bot_idle_tick = 0;
+            s_last_bot_hp = cur_hp;
+            s_last_bot_mp = cur_mp;
+            s_prev_ui_drawer_open = ui_drawer_open;
+            s_prev_minimap_on = minimap_on;
             nox_3ds_swbuf_begin_bottom(NOX_3DS_BOT_BG_RGB555);
             if ( minimap_on
               && !(nox_3ds_font_is_enabled() && *(_DWORD *)&byte_5D4594[1046860]
@@ -53769,10 +53840,14 @@ LABEL_24:
                 nox_3ds_skip_default_cursor_blit();
             }
           }
-          if ( do_present )
           {
             uint64_t t_bot_end = nox_3ds_get_perf_counter();
-            nox_3ds_perf_note_subphases(t_cnv0 - t_wld0, t_top_end - t_cnv0, t_bot_end - t_top_end);
+            nox_3ds_perf_note_subphases(
+              t3ds_sim_ticks,
+              t3ds_drw_ticks + (t_cnv0 - t_wld0),
+              t_top_end - t_cnv0,
+              t_bot_end - t_top_end
+            );
           }
         }
       }
@@ -53819,6 +53894,12 @@ LABEL_24:
       }
 #endif
     }
+#ifdef __3DS__
+    else
+    {
+      nox_3ds_perf_note_subphases(t3ds_sim_ticks, t3ds_drw_ticks, 0, 0);
+    }
+#endif
     sub_435750();
     if ( !*(_DWORD *)&byte_587000[93192] )
       goto LABEL_70;

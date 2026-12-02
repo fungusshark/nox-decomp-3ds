@@ -562,6 +562,7 @@ static void nox_3ds_free_bot_swbuf(void)
     g_3ds_bot_swbuf = NULL;
     g_3ds_bot_sw_w = 0;
     g_3ds_bot_sw_h = 0;
+    nox_3ds_bot_reset_dirty();
 }
 
 static bool nox_3ds_ensure_bot_swbuf(int w, int h)
@@ -586,6 +587,7 @@ static bool nox_3ds_ensure_bot_swbuf(int w, int h)
     }
     g_3ds_bot_sw_w = w;
     g_3ds_bot_sw_h = h;
+    nox_3ds_bot_reset_dirty();
     return true;
 }
 
@@ -665,19 +667,7 @@ void nox_3ds_swbuf_begin_bottom(uint16_t clear_rgb555)
     nox_3ds_swbuf_select(NOX_3DS_SWBUF_BOTTOM);
     g_3ds_bot_pass_open = 1;
     nox_3ds_font_clear_screen(NOX_3DS_SWBUF_BOTTOM);
-
-    size_t count = (size_t)w * (size_t)h;
-    if (clear_rgb555 == 0) {
-        memset(g_3ds_bot_swbuf, 0, count * sizeof(uint16_t));
-    } else {
-        uint32_t pair = ((uint32_t)clear_rgb555 << 16) | (uint32_t)clear_rgb555;
-        uint32_t *p32 = (uint32_t *)(void *)g_3ds_bot_swbuf;
-        size_t n32 = count / 2u;
-        for (size_t i = 0; i < n32; ++i)
-            p32[i] = pair;
-        if (count & 1u)
-            g_3ds_bot_swbuf[count - 1u] = clear_rgb555;
-    }
+    nox_3ds_bot_fast_begin(g_3ds_bot_swbuf, w, h, clear_rgb555);
 
     sub_437290();
 }
@@ -696,61 +686,13 @@ void nox_3ds_swbuf_end_bottom(void)
         /* Resolve pixel-exact bit-15 occlusion for Bottom native glyphs before upload */
         nox_3ds_font_resolve_occlusion(NOX_3DS_SWBUF_BOTTOM, g_3ds_bot_swrows, w, h);
 
-        int blocks16 = w >> 4;
-        int rem      = w & 15;
-        int pad_bytes = g_backbuffer_bot->pitch - 2 * w;
-        _WORD *dst = (_WORD *)g_backbuffer_bot->pixels;
-        const _WORD A = 1;
-
-        for (int y = 0; y < h; ++y) {
-            const uint16_t *src = g_3ds_bot_swrows[y];
-            int b = blocks16;
-            if ((((uintptr_t)src | (uintptr_t)dst) & 3u) == 0u) {
-                uint32_t *dst32 = (uint32_t *)(void *)dst;
-                const uint32_t *src32 = (const uint32_t *)(const void *)src;
-                while (b-- > 0) {
-                    dst32[0] = ((src32[0] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[1] = ((src32[1] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[2] = ((src32[2] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[3] = ((src32[3] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[4] = ((src32[4] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[5] = ((src32[5] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[6] = ((src32[6] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[7] = ((src32[7] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32 += 8;
-                    src32 += 8;
-                }
-                dst = (_WORD *)(void *)dst32;
-                src = (const uint16_t *)(const void *)src32;
-            } else {
-                while (b-- > 0) {
-                    dst[0]  = (_WORD)((src[0]  << 1) | A);
-                    dst[1]  = (_WORD)((src[1]  << 1) | A);
-                    dst[2]  = (_WORD)((src[2]  << 1) | A);
-                    dst[3]  = (_WORD)((src[3]  << 1) | A);
-                    dst[4]  = (_WORD)((src[4]  << 1) | A);
-                    dst[5]  = (_WORD)((src[5]  << 1) | A);
-                    dst[6]  = (_WORD)((src[6]  << 1) | A);
-                    dst[7]  = (_WORD)((src[7]  << 1) | A);
-                    dst[8]  = (_WORD)((src[8]  << 1) | A);
-                    dst[9]  = (_WORD)((src[9]  << 1) | A);
-                    dst[10] = (_WORD)((src[10] << 1) | A);
-                    dst[11] = (_WORD)((src[11] << 1) | A);
-                    dst[12] = (_WORD)((src[12] << 1) | A);
-                    dst[13] = (_WORD)((src[13] << 1) | A);
-                    dst[14] = (_WORD)((src[14] << 1) | A);
-                    dst[15] = (_WORD)((src[15] << 1) | A);
-                    dst += 16;
-                    src += 16;
-                }
-            }
-            for (int r = 0; r < rem; ++r) {
-                dst[r] = (_WORD)((src[r] << 1) | A);
-            }
-            dst = (_WORD *)((char *)(dst + rem) + pad_bytes);
-        }
-        g_3ds_bot_frame_ready = 1;
-        g_3ds_bot_has_frame   = 1;
+        int ready = nox_3ds_bot_fast_end(
+            g_3ds_bot_swrows, w, h,
+            g_backbuffer_bot->pixels, g_backbuffer_bot->pitch
+        );
+        g_3ds_bot_frame_ready = ready;
+        if (ready != 0)
+            g_3ds_bot_has_frame = 1;
     }
 
     nox_3ds_swbuf_select(NOX_3DS_SWBUF_TOP);
@@ -768,6 +710,7 @@ bool nox_3ds_swbuf_reuse_bottom(void)
 void nox_3ds_swbuf_invalidate_bottom(void)
 {
     g_3ds_bot_has_frame = 0;
+    nox_3ds_bot_reset_dirty();
 }
 
 void nox_3ds_set_top_crop(int x, int y, int w, int h, bool fill_screen)
@@ -802,6 +745,9 @@ void nox_3ds_blit_cursor_to_bottom(void)
     sub_48BE50(0);
     g_3ds_cursor_dst = NULL;
     g_3ds_cursor_already_blitted = 1;
+    nox_3ds_bot_note_cursor_blit(g_backbuffer_bot->h);
+    if (g_3ds_bot_frame_ready == 2)
+        g_3ds_bot_frame_ready = 1;
 }
 
 void nox_3ds_set_gui_filter(nox_3ds_gui_filter_t filter)
@@ -3605,19 +3551,21 @@ void sub_4AD1E0()
 
             if ((((uintptr_t)v4 | (uintptr_t)v1) & 3u) == 0u)
             {
-                uint32_t *dst32 = (uint32_t *)(void *)v1;
-                const uint32_t *src32 = (const uint32_t *)(const void *)v4;
+                uint32_t * __restrict dst32 = (uint32_t *)(void *)v1;
+                const uint32_t * __restrict src32 = (const uint32_t *)(const void *)v4;
                 while (v5 > 0)
                 {
                     /* unroll 16 pixels (8x 32-bit pairs) -> RGBA5551 (alpha bit = 1) */
-                    dst32[0] = ((src32[0] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[1] = ((src32[1] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[2] = ((src32[2] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[3] = ((src32[3] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[4] = ((src32[4] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[5] = ((src32[5] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[6] = ((src32[6] & 0x7FFF7FFFu) << 1) | 0x00010001u;
-                    dst32[7] = ((src32[7] & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    uint32_t w0 = src32[0], w1 = src32[1], w2 = src32[2], w3 = src32[3];
+                    uint32_t w4 = src32[4], w5 = src32[5], w6 = src32[6], w7 = src32[7];
+                    dst32[0] = ((w0 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[1] = ((w1 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[2] = ((w2 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[3] = ((w3 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[4] = ((w4 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[5] = ((w5 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[6] = ((w6 & 0x7FFF7FFFu) << 1) | 0x00010001u;
+                    dst32[7] = ((w7 & 0x7FFF7FFFu) << 1) | 0x00010001u;
 
                     dst32 += 8;
                     src32 += 8;

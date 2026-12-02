@@ -29,13 +29,16 @@ static nox_3ds_tex_slot_t s_top_slot;
 static nox_3ds_tex_slot_t s_bot_slot;
 static float              s_gamma = 1.0f;
 
-#define PERF_RING_LEN 30
+#define PERF_RING_LEN  30
+#define BOT_STRIP_H    8
+#define BOT_MAX_STRIPS 64
 
 typedef struct {
     float wall_ms;
     float cpu_ms;
     float gpu_ms;
-    float wld_ms;
+    float sim_ms;
+    float drw_ms;
     float cnv_ms;
     float bot_ms;
 } perf_frame_sample_t;
@@ -44,12 +47,254 @@ static perf_frame_sample_t s_perf_ring[PERF_RING_LEN];
 static uint32_t            s_perf_ring_head = 0;
 static uint32_t            s_perf_ring_count = 0;
 static u64                 s_post_present_tick = 0;
-static u64                 s_pending_wld_ticks = 0;
+static u64                 s_pending_sim_ticks = 0;
+static u64                 s_pending_drw_ticks = 0;
 static u64                 s_pending_cnv_ticks = 0;
 static u64                 s_pending_bot_ticks = 0;
 static uint32_t            s_perf_window_ms = 0;
 static u32                 s_last_vb0 = 0;
 static bool                s_have_last_vb0 = false;
+
+static bool                s_bot_clear_inited = false;
+static uint16_t            s_bot_last_clear_rgb555 = 0;
+static uint64_t            s_bot_sw_dirty_mask = ~0ULL;
+static uint64_t            s_bot_bb_dirty_mask = ~0ULL;
+static int                 s_bot_upload_y0 = 0;
+static int                 s_bot_upload_y1 = NOX_3DS_LOGICAL_H;
+
+void nox_3ds_bot_reset_dirty(void)
+{
+    s_bot_clear_inited = false;
+    s_bot_sw_dirty_mask = ~0ULL;
+    s_bot_bb_dirty_mask = ~0ULL;
+    s_bot_upload_y0 = 0;
+    s_bot_upload_y1 = NOX_3DS_LOGICAL_H;
+}
+
+void nox_3ds_bot_note_cursor_blit(int h)
+{
+    s_bot_bb_dirty_mask = ~0ULL;
+    s_bot_upload_y0 = 0;
+    s_bot_upload_y1 = (h > 0) ? h : NOX_3DS_LOGICAL_H;
+}
+
+static inline void fill_u32_burst(uint32_t * __restrict dst32, uint32_t pair, size_t n32)
+{
+    while (n32 >= 8u) {
+        dst32[0] = pair;
+        dst32[1] = pair;
+        dst32[2] = pair;
+        dst32[3] = pair;
+        dst32[4] = pair;
+        dst32[5] = pair;
+        dst32[6] = pair;
+        dst32[7] = pair;
+        dst32 += 8;
+        n32 -= 8u;
+    }
+    while (n32-- > 0u) {
+        *dst32++ = pair;
+    }
+}
+
+void nox_3ds_bot_fast_begin(uint16_t *swbuf, int w, int h, uint16_t clear_rgb555)
+{
+    if (!swbuf || w <= 0 || h <= 0)
+        return;
+
+    int strips = (h + BOT_STRIP_H - 1) / BOT_STRIP_H;
+    uint32_t pair = ((uint32_t)clear_rgb555 << 16) | (uint32_t)clear_rgb555;
+
+    if (!s_bot_clear_inited ||
+        clear_rgb555 != s_bot_last_clear_rgb555 ||
+        strips > BOT_MAX_STRIPS ||
+        (w & 1) != 0 ||
+        (((uintptr_t)swbuf) & 3u) != 0u) {
+        size_t count = (size_t)w * (size_t)h;
+        if (clear_rgb555 == 0u) {
+            memset(swbuf, 0, count * sizeof(uint16_t));
+        } else if ((((uintptr_t)swbuf) & 3u) == 0u) {
+            fill_u32_burst((uint32_t *)(void *)swbuf, pair, count >> 1);
+            if (count & 1u)
+                swbuf[count - 1u] = clear_rgb555;
+        } else {
+            for (size_t i = 0; i < count; ++i)
+                swbuf[i] = clear_rgb555;
+        }
+        s_bot_last_clear_rgb555 = clear_rgb555;
+        s_bot_clear_inited = (strips <= BOT_MAX_STRIPS && (w & 1) == 0 && (((uintptr_t)swbuf) & 3u) == 0u);
+        s_bot_sw_dirty_mask = 0ULL;
+        s_bot_bb_dirty_mask = ~0ULL;
+        return;
+    }
+
+    uint64_t mask = s_bot_sw_dirty_mask;
+    for (int s = 0; s < strips && mask != 0ULL; ++s, mask >>= 1) {
+        if (!(mask & 1ULL))
+            continue;
+        int y0 = s * BOT_STRIP_H;
+        int rows = h - y0;
+        if (rows > BOT_STRIP_H)
+            rows = BOT_STRIP_H;
+        uint32_t *dst32 = (uint32_t *)(void *)(swbuf + (size_t)y0 * (size_t)w);
+        size_t n32 = ((size_t)rows * (size_t)w) >> 1;
+        if (clear_rgb555 == 0u)
+            memset(dst32, 0, n32 * sizeof(uint32_t));
+        else
+            fill_u32_burst(dst32, pair, n32);
+    }
+    s_bot_sw_dirty_mask = 0ULL;
+}
+
+int nox_3ds_bot_fast_end(uint16_t * const *swrows, int w, int h,
+                         void *dst_pixels, int dst_pitch)
+{
+    if (!swrows || !dst_pixels || w <= 0 || h <= 0 || dst_pitch <= 0)
+        return 0;
+
+    const int blocks16 = w >> 4;
+    const int rem = w & 15;
+    const uint32_t mask555 = 0x7FFF7FFFu;
+    const uint32_t alpha1  = 0x00010001u;
+
+    int strips = (h + BOT_STRIP_H - 1) / BOT_STRIP_H;
+    bool can_strip = s_bot_clear_inited &&
+                     strips <= BOT_MAX_STRIPS &&
+                     (w & 15) == 0 &&
+                     (dst_pitch & 3) == 0 &&
+                     ((((uintptr_t)swrows[0] | (uintptr_t)dst_pixels) & 3u) == 0u);
+
+    if (!can_strip) {
+        for (int y = 0; y < h; ++y) {
+            const uint16_t *src = swrows[y];
+            uint16_t *dst = (uint16_t *)(void *)((uint8_t *)dst_pixels + (size_t)y * (size_t)dst_pitch);
+            int b = blocks16;
+            if ((((uintptr_t)src | (uintptr_t)dst) & 3u) == 0u) {
+                const uint32_t * __restrict src32 = (const uint32_t *)(const void *)src;
+                uint32_t * __restrict dst32 = (uint32_t *)(void *)dst;
+                while (b-- > 0) {
+                    uint32_t w0 = src32[0], w1 = src32[1], w2 = src32[2], w3 = src32[3];
+                    uint32_t w4 = src32[4], w5 = src32[5], w6 = src32[6], w7 = src32[7];
+                    dst32[0] = ((w0 & mask555) << 1) | alpha1;
+                    dst32[1] = ((w1 & mask555) << 1) | alpha1;
+                    dst32[2] = ((w2 & mask555) << 1) | alpha1;
+                    dst32[3] = ((w3 & mask555) << 1) | alpha1;
+                    dst32[4] = ((w4 & mask555) << 1) | alpha1;
+                    dst32[5] = ((w5 & mask555) << 1) | alpha1;
+                    dst32[6] = ((w6 & mask555) << 1) | alpha1;
+                    dst32[7] = ((w7 & mask555) << 1) | alpha1;
+                    src32 += 8;
+                    dst32 += 8;
+                }
+                src = (const uint16_t *)(const void *)src32;
+                dst = (uint16_t *)(void *)dst32;
+            } else {
+                while (b-- > 0) {
+                    for (int k = 0; k < 16; ++k)
+                        dst[k] = (uint16_t)((src[k] << 1) | 1u);
+                    src += 16;
+                    dst += 16;
+                }
+            }
+            for (int r = 0; r < rem; ++r)
+                dst[r] = (uint16_t)((src[r] << 1) | 1u);
+        }
+        s_bot_sw_dirty_mask = ~0ULL;
+        s_bot_bb_dirty_mask = ~0ULL;
+        s_bot_upload_y0 = 0;
+        s_bot_upload_y1 = h;
+        return 1;
+    }
+
+    const uint32_t clear_pair = ((uint32_t)s_bot_last_clear_rgb555 << 16) | (uint32_t)s_bot_last_clear_rgb555;
+    const uint32_t clear_5551 = ((clear_pair & mask555) << 1) | alpha1;
+    const size_t row_u32 = (size_t)(w >> 1);
+    uint64_t new_sw_dirty = 0ULL;
+    uint64_t new_bb_dirty = 0ULL;
+    int min_up_s = strips;
+    int max_up_s = -1;
+
+    for (int s = 0; s < strips; ++s) {
+        int y0 = s * BOT_STRIP_H;
+        int rows = h - y0;
+        if (rows > BOT_STRIP_H)
+            rows = BOT_STRIP_H;
+
+        bool strip_dirty = false;
+        for (int r = 0; r < rows && !strip_dirty; ++r) {
+            const uint32_t * __restrict sp = (const uint32_t *)(const void *)swrows[y0 + r];
+            int b = blocks16;
+            while (b-- > 0) {
+                uint32_t d = (sp[0] ^ clear_pair) | (sp[1] ^ clear_pair) |
+                             (sp[2] ^ clear_pair) | (sp[3] ^ clear_pair) |
+                             (sp[4] ^ clear_pair) | (sp[5] ^ clear_pair) |
+                             (sp[6] ^ clear_pair) | (sp[7] ^ clear_pair);
+                if (d != 0u) {
+                    strip_dirty = true;
+                    break;
+                }
+                sp += 8;
+            }
+        }
+
+        uint64_t bit = 1ULL << s;
+        if (strip_dirty) {
+            new_sw_dirty |= bit;
+            new_bb_dirty |= bit;
+            if (s < min_up_s) min_up_s = s;
+            if (s > max_up_s) max_up_s = s;
+
+            for (int r = 0; r < rows; ++r) {
+                const uint32_t * __restrict src32 = (const uint32_t *)(const void *)swrows[y0 + r];
+                uint32_t * __restrict dst32 = (uint32_t *)(void *)((uint8_t *)dst_pixels + (size_t)(y0 + r) * (size_t)dst_pitch);
+                int b = blocks16;
+                while (b-- > 0) {
+                    uint32_t w0 = src32[0], w1 = src32[1], w2 = src32[2], w3 = src32[3];
+                    uint32_t w4 = src32[4], w5 = src32[5], w6 = src32[6], w7 = src32[7];
+                    dst32[0] = ((w0 & mask555) << 1) | alpha1;
+                    dst32[1] = ((w1 & mask555) << 1) | alpha1;
+                    dst32[2] = ((w2 & mask555) << 1) | alpha1;
+                    dst32[3] = ((w3 & mask555) << 1) | alpha1;
+                    dst32[4] = ((w4 & mask555) << 1) | alpha1;
+                    dst32[5] = ((w5 & mask555) << 1) | alpha1;
+                    dst32[6] = ((w6 & mask555) << 1) | alpha1;
+                    dst32[7] = ((w7 & mask555) << 1) | alpha1;
+                    src32 += 8;
+                    dst32 += 8;
+                }
+            }
+        } else if (s_bot_bb_dirty_mask & bit) {
+            /* Strip was dirty on a previous frame (e.g. Inventory/Dialog closed): wipe backbuffer strip cleanly */
+            if (s < min_up_s) min_up_s = s;
+            if (s > max_up_s) max_up_s = s;
+            for (int r = 0; r < rows; ++r) {
+                uint32_t * __restrict dst32 = (uint32_t *)(void *)((uint8_t *)dst_pixels + (size_t)(y0 + r) * (size_t)dst_pitch);
+                fill_u32_burst(dst32, clear_5551, row_u32);
+            }
+        }
+    }
+
+    s_bot_sw_dirty_mask = new_sw_dirty;
+    s_bot_bb_dirty_mask = new_bb_dirty;
+
+    if (min_up_s > max_up_s) {
+        if (s_bot_slot.inited && s_bot_slot.has_content) {
+            s_bot_upload_y0 = 0;
+            s_bot_upload_y1 = 0;
+            return 2;
+        }
+        s_bot_upload_y0 = 0;
+        s_bot_upload_y1 = h;
+        return 1;
+    }
+
+    int uy0 = (min_up_s > 0) ? ((min_up_s - 1) * BOT_STRIP_H) : 0;
+    int uy1 = (max_up_s + 2) * BOT_STRIP_H;
+    if (uy1 > h) uy1 = h;
+    s_bot_upload_y0 = uy0;
+    s_bot_upload_y1 = uy1;
+    return 1;
+}
 
 static uint16_t ms_to_x10_u16(float ms)
 {
@@ -61,11 +306,21 @@ static uint16_t ms_to_x10_u16(float ms)
     return (uint16_t)v;
 }
 
-void nox_3ds_perf_note_subphases(uint64_t wld_ticks, uint64_t cnv_ticks, uint64_t bot_ticks)
+static void perf_reset_pending_subphases(void)
 {
-    s_pending_wld_ticks = wld_ticks;
-    s_pending_cnv_ticks = cnv_ticks;
-    s_pending_bot_ticks = bot_ticks;
+    s_pending_sim_ticks = 0;
+    s_pending_drw_ticks = 0;
+    s_pending_cnv_ticks = 0;
+    s_pending_bot_ticks = 0;
+}
+
+void nox_3ds_perf_note_subphases(uint64_t sim_ticks, uint64_t drw_ticks,
+                                 uint64_t cnv_ticks, uint64_t bot_ticks)
+{
+    s_pending_sim_ticks += sim_ticks;
+    s_pending_drw_ticks += drw_ticks;
+    s_pending_cnv_ticks += cnv_ticks;
+    s_pending_bot_ticks += bot_ticks;
 }
 
 static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
@@ -90,7 +345,8 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
         slot->cpu_ms  = (float)((double)(act_pre + act_c3d) / CPU_TICKS_PER_MSEC);
         /* C3D_GetDrawingTime() calls libctru osTickCounterRead() -> exact PICA200 GPU ms */
         slot->gpu_ms  = C3D_GetDrawingTime();
-        slot->wld_ms  = (float)((double)s_pending_wld_ticks / CPU_TICKS_PER_MSEC);
+        slot->sim_ms  = (float)((double)s_pending_sim_ticks / CPU_TICKS_PER_MSEC);
+        slot->drw_ms  = (float)((double)s_pending_drw_ticks / CPU_TICKS_PER_MSEC);
         slot->cnv_ms  = (float)((double)cnv_ticks / CPU_TICKS_PER_MSEC);
         slot->bot_ms  = (float)((double)bot_ticks / CPU_TICKS_PER_MSEC);
 
@@ -99,21 +355,20 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
             ++s_perf_ring_count;
     }
 
-    s_pending_wld_ticks = 0;
-    s_pending_cnv_ticks = 0;
-    s_pending_bot_ticks = 0;
+    perf_reset_pending_subphases();
     (void)nox_3ds_perf_consume_main_sleep_ticks();
     s_post_present_tick = c3d_t1;
 
     uint32_t elapsed = now_ms - s_perf_window_ms;
     if (elapsed >= 500u && s_perf_ring_count > 0) {
         float sum_wall = 0.0f, sum_cpu = 0.0f, sum_gpu = 0.0f;
-        float sum_wld = 0.0f, sum_cnv = 0.0f, sum_bot = 0.0f;
+        float sum_sim = 0.0f, sum_drw = 0.0f, sum_cnv = 0.0f, sum_bot = 0.0f;
         for (uint32_t i = 0; i < s_perf_ring_count; ++i) {
             sum_wall += s_perf_ring[i].wall_ms;
             sum_cpu  += s_perf_ring[i].cpu_ms;
             sum_gpu  += s_perf_ring[i].gpu_ms;
-            sum_wld  += s_perf_ring[i].wld_ms;
+            sum_sim  += s_perf_ring[i].sim_ms;
+            sum_drw  += s_perf_ring[i].drw_ms;
             sum_cnv  += s_perf_ring[i].cnv_ms;
             sum_bot  += s_perf_ring[i].bot_ms;
         }
@@ -129,7 +384,8 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
         snap.fps_x10    = ms_to_x10_u16(fps);
         snap.cpu_ms_x10 = ms_to_x10_u16(sum_cpu * inv_n);
         snap.gpu_ms_x10 = ms_to_x10_u16(sum_gpu * inv_n);
-        snap.wld_ms_x10 = ms_to_x10_u16(sum_wld * inv_n);
+        snap.sim_ms_x10 = ms_to_x10_u16(sum_sim * inv_n);
+        snap.drw_ms_x10 = ms_to_x10_u16(sum_drw * inv_n);
         snap.cnv_ms_x10 = ms_to_x10_u16(sum_cnv * inv_n);
         snap.bot_ms_x10 = ms_to_x10_u16(sum_bot * inv_n);
         snap.vp_w       = (uint16_t)vp_w;
@@ -213,6 +469,10 @@ static bool prepare_frame_slot(nox_3ds_tex_slot_t *slot,
 
     int fy = (frame->crop_h > 0) ? (frame->crop_y - 2) : 0;
     int fe = (frame->crop_h > 0) ? (frame->crop_y + frame->crop_h + 2) : h;
+    if (slot == &s_bot_slot && slot->has_content && s_bot_upload_y1 > s_bot_upload_y0) {
+        if (s_bot_upload_y0 > fy) fy = s_bot_upload_y0;
+        if (s_bot_upload_y1 < fe) fe = s_bot_upload_y1;
+    }
     if (fy < 0) fy = 0;
     if (fe > h) fe = h;
 
@@ -439,9 +699,8 @@ bool nox_3ds_video_init(int logical_w, int logical_h)
     s_perf_ring_head = 0;
     s_perf_ring_count = 0;
     s_post_present_tick = 0;
-    s_pending_wld_ticks = 0;
-    s_pending_cnv_ticks = 0;
-    s_pending_bot_ticks = 0;
+    perf_reset_pending_subphases();
+    nox_3ds_bot_reset_dirty();
     s_perf_window_ms = nox_3ds_get_ticks_ms();
     s_last_vb0 = 0;
     s_have_last_vb0 = false;
@@ -482,6 +741,7 @@ void nox_3ds_video_shutdown(void)
     C3D_Fini();
     s_last_vb0 = 0;
     s_have_last_vb0 = false;
+    nox_3ds_bot_reset_dirty();
     s_video_inited = false;
 }
 
@@ -525,6 +785,7 @@ void nox_3ds_video_invalidate_textures(void)
 {
     s_top_slot.has_content = false;
     s_bot_slot.has_content = false;
+    nox_3ds_bot_reset_dirty();
 }
 
 void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
@@ -619,6 +880,7 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
                                     tp1 - tp0, top_gx_ticks,
                                     pre_vblank_tick - tp1, bot_gx_ticks);
     } else {
+        perf_reset_pending_subphases();
         (void)nox_3ds_perf_consume_main_sleep_ticks();
         s_post_present_tick = c3d_t1;
     }
@@ -723,6 +985,7 @@ void nox_3ds_video_present_movie(const void *pixels, int w, int h, int pitch,
         perf_record_completed_frame(pre_vblank_tick, sleep_ticks, c3d_t0, c3d_t1,
                                     pre_vblank_tick - tp0, top_gx_ticks, 0, 0);
     } else {
+        perf_reset_pending_subphases();
         (void)nox_3ds_perf_consume_main_sleep_ticks();
         s_post_present_tick = c3d_t1;
     }

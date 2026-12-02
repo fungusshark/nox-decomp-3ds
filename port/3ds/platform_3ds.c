@@ -356,9 +356,9 @@ void nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
                               int *out_w, int *out_h)
 {
     if (s_active_vp_w == 0) {
-        /* Default Old 3DS (!is_new_3ds) to 512x304 (37% fewer pixels than 640x384,
-         * 1.28x wider FOV than 400x240, exact 16px SWAR alignment); New 3DS -> 640x384. */
-        int def_w = g_3ds_state.is_new_3ds ? 640 : 512;
+        /* Default both Old 3DS and New 3DS to original 640x384 ([0..639]x[48..431]);
+         * NOX_3DS_TOP_RES and NOX_PT_OP_CFG (400 / 512 / 640) remain live-switchable. */
+        int def_w = 640;
         const char *env_res = getenv("NOX_3DS_TOP_RES");
         if (env_res && *env_res) {
             if (strcmp(env_res, "400") == 0 || strcmp(env_res, "400x240") == 0 || strcmp(env_res, "0") == 0)
@@ -467,14 +467,15 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
     if (s_perf_last_flush_ms == 0)
         s_perf_last_flush_ms = now_ms;
 
-    char line[128];
+    char line[160];
     int n = snprintf(line, sizeof(line),
-                     "[%ums] fps=%u.%u cpu=%u.%ums gpu=%u.%ums wld=%u.%ums cnv=%u.%ums bot=%u.%ums vp=%u tex=%u\n",
+                     "[%ums] fps=%u.%u cpu=%u.%ums gpu=%u.%ums sim=%u.%ums drw=%u.%ums cnv=%u.%ums bot=%u.%ums vp=%u tex=%u\n",
                      (unsigned)now_ms,
                      (unsigned)(snap->fps_x10 / 10u), (unsigned)(snap->fps_x10 % 10u),
                      (unsigned)(snap->cpu_ms_x10 / 10u), (unsigned)(snap->cpu_ms_x10 % 10u),
                      (unsigned)(snap->gpu_ms_x10 / 10u), (unsigned)(snap->gpu_ms_x10 % 10u),
-                     (unsigned)(snap->wld_ms_x10 / 10u), (unsigned)(snap->wld_ms_x10 % 10u),
+                     (unsigned)(snap->sim_ms_x10 / 10u), (unsigned)(snap->sim_ms_x10 % 10u),
+                     (unsigned)(snap->drw_ms_x10 / 10u), (unsigned)(snap->drw_ms_x10 % 10u),
                      (unsigned)(snap->cnv_ms_x10 / 10u), (unsigned)(snap->cnv_ms_x10 % 10u),
                      (unsigned)(snap->bot_ms_x10 / 10u), (unsigned)(snap->bot_ms_x10 % 10u),
                      (unsigned)snap->vp_w, (unsigned)snap->tex_floors);
@@ -498,18 +499,19 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
 
 void nox_3ds_apply_o3ds_fast_gfx(void)
 {
-    /* Disable optional expensive software blend/texture passes on Old 3DS (268 MHz, no L2),
-     * while keeping DrawFrontWalls = 1 and RenderGUI = 1 active for gameplay readability. */
+    /* Disable optional expensive software blend/high-res passes on Old 3DS (268 MHz, no L2),
+     * while keeping TexturedFloors = 1 (~4 ms with RAM-cached video.bag), DrawFrontWalls = 1,
+     * and RenderGUI = 1 active for authentic visuals and gameplay readability. */
     p3ds_write_u32(&byte_5D4594[2650636], p3ds_read_u32(&byte_5D4594[2650636]) & ~0x400u); /* SoftShadowEdge = 0 */
     p3ds_write_u32(&byte_587000[80812],   1u); /* DrawFrontWalls = 1 */
     p3ds_write_u32(&byte_5D4594[805844],  0u); /* TranslucentFrontWalls = 0 */
     p3ds_write_u32(&byte_587000[80820],   0u); /* HighResFrontWalls = 0 */
     p3ds_write_u32(&byte_587000[154952],  0u); /* HighResFloors = 0 */
     p3ds_write_u32(&byte_5D4594[1193152], 0u); /* LockHighResFloors = 0 */
-    p3ds_write_u32(&byte_587000[154956],  0u); /* TexturedFloors = 0 */
-    p3ds_write_u32(&byte_587000[154960],  0u); /* TexturedFloors UI mirror = 0 */
+    p3ds_write_u32(&byte_587000[154956],  1u); /* TexturedFloors = 1 */
+    p3ds_write_u32(&byte_587000[154960],  1u); /* TexturedFloors UI mirror = 1 */
     p3ds_write_u32(&byte_5D4594[1193156], 0u); /* Clear temporary pit-tile override */
-    sub_481420();                              /* Rebind floor callbacks -> sub_481770 + nullsub_8 */
+    sub_481420();                              /* Rebind floor callbacks -> sub_4815E0 + sub_481900 */
     p3ds_write_u32(&byte_587000[80824],   0u); /* TranslucentConsole = 0 */
     p3ds_write_u32(&byte_5D4594[805852],  0u); /* RenderGlow = 0 */
     p3ds_write_u32(&byte_587000[80828],   1u); /* RenderGUI = 1 */
@@ -523,7 +525,7 @@ bool nox_3ds_migrate_o3ds_fast_gfx_once(void)
     if (g_3ds_state.is_new_3ds)
         return false;
 
-    const char *flag_path = NOX_3DS_DATA_ROOT "/o3ds_fast_v1.flag";
+    const char *flag_path = NOX_3DS_DATA_ROOT "/o3ds_fast_v2.flag";
     struct stat st;
     if (stat(flag_path, &st) == 0)
         return false;
@@ -532,7 +534,7 @@ bool nox_3ds_migrate_o3ds_fast_gfx_once(void)
 
     FILE *f = fopen(flag_path, "wb");
     if (f) {
-        fputs("o3ds_fast_v1\n", f);
+        fputs("o3ds_fast_v2\n", f);
         fflush(f);
         fclose(f);
         nox_3ds_commit_save();

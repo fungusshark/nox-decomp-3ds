@@ -1008,14 +1008,15 @@ void nox_3ds_perf_hud_draw_bottom(int target_w, int target_h)
     if (!s_perf_hud_enabled || !s_atlas_inited || !s_perf_snap.valid)
         return;
 
-    char line1[64];
-    char line2[64];
+    char line1[80];
+    char line2[80];
     snprintf(line1, sizeof(line1), "%u.%u FPS  CPU:%u.%ums  GPU:%u.%ums",
              (unsigned)(s_perf_snap.fps_x10 / 10u), (unsigned)(s_perf_snap.fps_x10 % 10u),
              (unsigned)(s_perf_snap.cpu_ms_x10 / 10u), (unsigned)(s_perf_snap.cpu_ms_x10 % 10u),
              (unsigned)(s_perf_snap.gpu_ms_x10 / 10u), (unsigned)(s_perf_snap.gpu_ms_x10 % 10u));
-    snprintf(line2, sizeof(line2), "Wld:%u.%u Cnv:%u.%u Bot:%u.%u [%u T:%u]",
-             (unsigned)(s_perf_snap.wld_ms_x10 / 10u), (unsigned)(s_perf_snap.wld_ms_x10 % 10u),
+    snprintf(line2, sizeof(line2), "Sim:%u.%u Drw:%u.%u Cnv:%u.%u Bot:%u.%u [%u T:%u]",
+             (unsigned)(s_perf_snap.sim_ms_x10 / 10u), (unsigned)(s_perf_snap.sim_ms_x10 % 10u),
+             (unsigned)(s_perf_snap.drw_ms_x10 / 10u), (unsigned)(s_perf_snap.drw_ms_x10 % 10u),
              (unsigned)(s_perf_snap.cnv_ms_x10 / 10u), (unsigned)(s_perf_snap.cnv_ms_x10 % 10u),
              (unsigned)(s_perf_snap.bot_ms_x10 / 10u), (unsigned)(s_perf_snap.bot_ms_x10 % 10u),
              (unsigned)s_perf_snap.vp_w, (unsigned)s_perf_snap.tex_floors);
