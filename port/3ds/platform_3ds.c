@@ -49,6 +49,9 @@ static void nox_3ds_apt_hook_cb(APT_HookType hook, void *param)
     case APTHOOK_ONRESTORE:
     case APTHOOK_ONWAKEUP:
         nox_3ds_net_on_apt_suspend(false);
+        nox_3ds_video_invalidate_textures();
+        nox_3ds_swbuf_invalidate_bottom();
+        nox_3ds_invalidate_top_splash_tex();
         break;
     default:
         break;
@@ -297,4 +300,95 @@ void nox_3ds_movie_log(const char *fmt, ...)
         fflush(f);
         fclose(f);
     }
+}
+
+extern unsigned char byte_587000[];
+extern unsigned char byte_5D4594[];
+extern int sub_481420(void);
+
+static inline uint32_t p3ds_read_u32(const void *p)
+{
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static inline void p3ds_write_u32(void *p, uint32_t v)
+{
+    memcpy(p, &v, sizeof(v));
+}
+
+void nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
+                              int *out_w, int *out_h)
+{
+    static int s_env_checked = 0;
+    static int s_env_mode = -1; /* -1 = auto (400x240 on O3DS, 640x384 on N3DS), 0 = 400x240, 1 = 640x384 */
+    if (!s_env_checked) {
+        const char *env_res = getenv("NOX_3DS_TOP_RES");
+        if (env_res && *env_res) {
+            if (strcmp(env_res, "400") == 0 || strcmp(env_res, "400x240") == 0 || strcmp(env_res, "0") == 0)
+                s_env_mode = 0;
+            else if (strcmp(env_res, "640") == 0 || strcmp(env_res, "640x384") == 0 || strcmp(env_res, "1") == 0)
+                s_env_mode = 1;
+        }
+        s_env_checked = 1;
+    }
+
+    bool use_native_400 = (s_env_mode >= 0) ? (s_env_mode == 0) : (!g_3ds_state.is_new_3ds);
+    int w = use_native_400 ? NOX_3DS_TOP_W : NOX_3DS_VP_W;
+    int h = use_native_400 ? NOX_3DS_TOP_H : NOX_3DS_VP_H;
+    int l = (NOX_3DS_LOGICAL_W - w) / 2;
+    int t = (NOX_3DS_LOGICAL_H - h) / 2;
+
+    if (out_l) *out_l = l;
+    if (out_t) *out_t = t;
+    if (out_r) *out_r = l + w - 1;
+    if (out_b) *out_b = t + h - 1;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+void nox_3ds_apply_o3ds_fast_gfx(void)
+{
+    /* Disable optional expensive software blend/texture passes on Old 3DS (268 MHz, no L2),
+     * while keeping DrawFrontWalls = 1 and RenderGUI = 1 active for gameplay readability. */
+    p3ds_write_u32(&byte_5D4594[2650636], p3ds_read_u32(&byte_5D4594[2650636]) & ~0x400u); /* SoftShadowEdge = 0 */
+    p3ds_write_u32(&byte_587000[80812],   1u); /* DrawFrontWalls = 1 */
+    p3ds_write_u32(&byte_5D4594[805844],  0u); /* TranslucentFrontWalls = 0 */
+    p3ds_write_u32(&byte_587000[80820],   0u); /* HighResFrontWalls = 0 */
+    p3ds_write_u32(&byte_587000[154952],  0u); /* HighResFloors = 0 */
+    p3ds_write_u32(&byte_5D4594[1193152], 0u); /* LockHighResFloors = 0 */
+    p3ds_write_u32(&byte_587000[154956],  0u); /* TexturedFloors = 0 */
+    p3ds_write_u32(&byte_587000[154960],  0u); /* TexturedFloors UI mirror = 0 */
+    p3ds_write_u32(&byte_5D4594[1193156], 0u); /* Clear temporary pit-tile override */
+    sub_481420();                              /* Rebind floor callbacks -> sub_481770 + nullsub_8 */
+    p3ds_write_u32(&byte_587000[80824],   0u); /* TranslucentConsole = 0 */
+    p3ds_write_u32(&byte_5D4594[805852],  0u); /* RenderGlow = 0 */
+    p3ds_write_u32(&byte_587000[80828],   1u); /* RenderGUI = 1 */
+    p3ds_write_u32(&byte_587000[80832],   1u); /* RenderGUI mirror = 1 */
+    p3ds_write_u32(&byte_587000[80836],   0u); /* FadeObjects = 0 */
+    p3ds_write_u32(&byte_587000[80844],   0u); /* RenderBubbles (HUD vial bubbles) = 0 */
+}
+
+bool nox_3ds_migrate_o3ds_fast_gfx_once(void)
+{
+    if (g_3ds_state.is_new_3ds)
+        return false;
+
+    const char *flag_path = NOX_3DS_DATA_ROOT "/o3ds_fast_v1.flag";
+    struct stat st;
+    if (stat(flag_path, &st) == 0)
+        return false;
+
+    nox_3ds_apply_o3ds_fast_gfx();
+
+    FILE *f = fopen(flag_path, "wb");
+    if (f) {
+        fputs("o3ds_fast_v1\n", f);
+        fflush(f);
+        fclose(f);
+        nox_3ds_commit_save();
+    }
+    printf("[3ds] Applied one-time Old 3DS fast graphics defaults (%s)\n", flag_path);
+    return true;
 }

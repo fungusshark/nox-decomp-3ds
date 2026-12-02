@@ -178,7 +178,7 @@ void *__thiscall sub_573C40(void *this);
 void __thiscall sub_573C80(int *this);
 void __thiscall sub_573CB0(int *this);
 _DWORD *__thiscall sub_573CE0(_DWORD *this, int a2, int a3);
-HIMC *__thiscall sub_573D10(HIMC *this, char a2);
+HIMC *__thiscall sub_573D10(HIMC *this, int a2_raw);
 int *__thiscall sub_573D50(int *this, _BYTE *a2);
 int *__thiscall sub_573D90(int *this, _DWORD *a2, char a3, _BYTE *a4);
 int *__thiscall sub_573DE0(int *this);
@@ -2562,8 +2562,9 @@ _DWORD *__thiscall sub_573CE0(_DWORD *this, int a2, int a3)
 }
 
 //----- (00573D10) --------------------------------------------------------
-HIMC *__thiscall sub_573D10(HIMC *this, char a2)
+HIMC *__thiscall sub_573D10(HIMC *this, int a2_raw)
 {
+	char a2 = (char)a2_raw;
 	HIMC *lpMem; // [esp+0h] [ebp-4h]
 
 	lpMem = this;

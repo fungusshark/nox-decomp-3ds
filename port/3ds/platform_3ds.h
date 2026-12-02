@@ -109,6 +109,10 @@ void     nox_3ds_sleep_ms(uint32_t ms);  /* svcSleepThread */
 const nox_3ds_state_t *nox_3ds_get_state(void);
 nox_3ds_state_t       *nox_3ds_state_mut(void);
 static inline bool     nox_3ds_is_new_3ds(void) { return nox_3ds_get_state()->is_new_3ds; }
+void     nox_3ds_get_top_viewport(int *out_l, int *out_t, int *out_r, int *out_b,
+                                  int *out_w, int *out_h);
+void     nox_3ds_apply_o3ds_fast_gfx(void);
+bool     nox_3ds_migrate_o3ds_fast_gfx_once(void);
 
 /* Single-precision VFPv2 hardware square root for known non-negative inputs (x >= 0.0f).
  * Avoids double-precision promotion (vsqrt.f64 + __aeabi_d2lz) and libm errno branches. */
@@ -210,6 +214,7 @@ void *nox_3ds_linear_alloc(size_t size);
 void  nox_3ds_linear_free(void *ptr);
 void  nox_3ds_video_set_gamma(float gamma);
 void  nox_3ds_video_toggle_wide(void);
+void  nox_3ds_video_invalidate_textures(void);
 void  nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
                                  const nox_3ds_screen_frame_t *bottom);
 void  nox_3ds_video_present(const void *pixels, int w, int h, int pitch,
@@ -246,6 +251,7 @@ const void *nox_3ds_get_world_tooltip(void);
 void nox_3ds_capture_top_splash(void);
 bool nox_3ds_has_top_splash(void);
 bool nox_3ds_present_top_splash(void);
+void nox_3ds_invalidate_top_splash_tex(void);
 void nox_3ds_skip_default_cursor_blit(void);
 
 /* Native 1:1 PICA200/citro2d Pixel Font Renderer (port/3ds/font_3ds.c) */

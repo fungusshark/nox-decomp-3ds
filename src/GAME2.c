@@ -31936,13 +31936,17 @@ int __cdecl sub_476700(int a1, int a2)
   v2 = a2;
   v3 = sub_437250();
 #ifdef __3DS__
-  /* Lock gameplay world viewport to centered 5:3 640x384 (GPU_LINEAR -> 400x240) */
-  *(_DWORD *)v3 = NOX_3DS_VP_LEFT;
-  *((_DWORD *)v3 + 1) = NOX_3DS_VP_TOP;
-  *((_DWORD *)v3 + 2) = NOX_3DS_VP_RIGHT;
-  *((_DWORD *)v3 + 3) = NOX_3DS_VP_BOTTOM;
-  *((_DWORD *)v3 + 8) = NOX_3DS_VP_W;
-  *((_DWORD *)v3 + 9) = NOX_3DS_VP_H;
+  /* Lock gameplay world viewport to centered 5:3 (400x240 native 1:1 on O3DS, 640x384 on N3DS) */
+  {
+    int vp_l, vp_t, vp_r, vp_b, vp_w, vp_h;
+    nox_3ds_get_top_viewport(&vp_l, &vp_t, &vp_r, &vp_b, &vp_w, &vp_h);
+    *(_DWORD *)v3 = vp_l;
+    *((_DWORD *)v3 + 1) = vp_t;
+    *((_DWORD *)v3 + 2) = vp_r;
+    *((_DWORD *)v3 + 3) = vp_b;
+    *((_DWORD *)v3 + 8) = vp_w;
+    *((_DWORD *)v3 + 9) = vp_h;
+  }
   *(_DWORD *)&byte_5D4594[1193188] = 1;
   *(_DWORD *)&byte_5D4594[3799524] = 1;
   (void)v2;
@@ -33626,8 +33630,9 @@ _DWORD *__cdecl sub_478730(int *a1)
 }
 
 //----- (00478850) --------------------------------------------------------
-void __cdecl sub_478850(int a1, __int16 a2, int a3, int a4)
+void __cdecl sub_478850(int a1, int a2_raw, int a3, int a4)
 {
+  __int16 a2 = (__int16)a2_raw;
   if ( a4 )
   {
     if ( a4 == 1 )
@@ -34323,8 +34328,10 @@ int __cdecl sub_4795E0(int a1, int a2)
 }
 
 //----- (00479690) --------------------------------------------------------
-int __cdecl sub_479690(int a1, __int16 a2, __int16 a3, int a4)
+int __cdecl sub_479690(int a1, int a2_raw, int a3_raw, int a4)
 {
+  __int16 a2 = (__int16)a2_raw;
+  __int16 a3 = (__int16)a3_raw;
   int result; // eax
 
   result = a4;
@@ -34412,8 +34419,9 @@ void sub_479810()
 }
 
 //----- (00479820) --------------------------------------------------------
-int __cdecl sub_479820(int a1, __int16 a2)
+int __cdecl sub_479820(int a1, int a2_raw)
 {
+  __int16 a2 = (__int16)a2_raw;
   int result; // eax
 
   result = sub_479840(a2);
@@ -40074,8 +40082,9 @@ LABEL_13:
 }
 
 //----- (00481770) --------------------------------------------------------
-char *__cdecl sub_481770(_DWORD *a1, int a2, unsigned __int16 a3)
+char *__cdecl sub_481770(_DWORD *a1, int a2, unsigned int a3_raw)
 {
+  unsigned __int16 a3 = (unsigned __int16)a3_raw;
   int v3; // ebp
   unsigned __int8 v4; // cl
   unsigned int v5; // edx
@@ -61769,8 +61778,9 @@ LABEL_11:
 }
 #endif
 //----- (0049DD60) --------------------------------------------------------
-int4 *__cdecl sub_49DD60(unsigned __int8 a1, int a2, int a3, int a4, int a5)
+int4 *__cdecl sub_49DD60(unsigned int a1_raw, int a2, int a3, int a4, int a5)
 {
+  unsigned __int8 a1 = (unsigned __int8)a1_raw;
   int4 *result; // eax
   int v6; // ebp
   int v7; // esi
@@ -61937,8 +61947,9 @@ int4 *__cdecl sub_49DD60(unsigned __int8 a1, int a2, int a3, int a4, int a5)
 }
 
 //----- (0049E060) --------------------------------------------------------
-int4 *__cdecl sub_49E060(__int16 a1, int a2, int a3, int a4, int a5)
+int4 *__cdecl sub_49E060(int a1_raw, int a2, int a3, int a4, int a5)
 {
+  __int16 a1 = (__int16)a1_raw;
   int4 *result; // eax
   int v6; // ebx
   int v7; // ebp
@@ -62751,8 +62762,9 @@ LABEL_15:
 }
 
 //----- (0049ED80) --------------------------------------------------------
-int __cdecl sub_49ED80(unsigned __int8 a1, int a2)
+int __cdecl sub_49ED80(unsigned int a1_raw, int a2)
 {
+  unsigned __int8 a1 = (unsigned __int8)a1_raw;
   int result; // eax
   int v3; // edi
   int v4; // esi

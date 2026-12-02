@@ -427,12 +427,21 @@ void nox_3ds_video_toggle_wide(void)
     st->wide_stretch = !st->wide_stretch;
 }
 
+void nox_3ds_video_invalidate_textures(void)
+{
+    s_top_slot.has_content = false;
+    s_bot_slot.has_content = false;
+}
+
 void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
                                 const nox_3ds_screen_frame_t *bottom)
 {
     if (!s_video_inited) {
-        if (!nox_3ds_video_init(NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H))
+        if (!nox_3ds_video_init(NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H)) {
+            nox_3ds_invalidate_top_splash_tex();
+            nox_3ds_swbuf_invalidate_bottom();
             return;
+        }
     }
 
     const void *top_src = NULL;
@@ -441,11 +450,19 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
     GX_TRANSFER_FORMAT bot_gx_fmt = GX_TRANSFER_FMT_RGB5A1;
     int top_y0 = 0, top_h_al = NOX_3DS_TEX_H;
     int bot_y0 = 0, bot_h_al = NOX_3DS_TEX_H;
-    bool top_ready = prepare_frame_slot(&s_top_slot, top, "Top", &top_src, &top_gx_fmt, &top_y0, &top_h_al);
+    bool top_reuse = (top && top->reuse_tex && s_top_slot.inited && s_top_slot.has_content);
+    bool top_upload = top_reuse
+        ? false
+        : prepare_frame_slot(&s_top_slot, top, "Top", &top_src, &top_gx_fmt, &top_y0, &top_h_al);
+    if (!top_reuse && !top_upload)
+        nox_3ds_invalidate_top_splash_tex();
+    bool top_draw = top_reuse || top_upload;
     bool bot_reuse = (bottom && bottom->reuse_tex && s_bot_slot.inited && s_bot_slot.has_content);
     bool bot_upload = bot_reuse
         ? false
         : prepare_frame_slot(&s_bot_slot, bottom, "Bottom", &bot_src, &bot_gx_fmt, &bot_y0, &bot_h_al);
+    if (!bot_reuse && !bot_upload && bottom)
+        nox_3ds_swbuf_invalidate_bottom();
     bool bot_draw = bot_reuse || bot_upload;
 
     if (s_have_last_vb0) {
@@ -457,19 +474,19 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
     s_last_vb0 = C3D_FrameCounter(0);
     s_have_last_vb0 = true;
 
-    if (top_ready)
+    if (top_draw)
         perf_sample_top_frame();
 
     if (C3D_FrameBegin(0)) {
         nox_3ds_font_upload_pending();
-        if (top_ready)
+        if (top_upload)
             enqueue_frame_upload(&s_top_slot, top_src, top_gx_fmt, top_y0, top_h_al);
         if (bot_upload)
             enqueue_frame_upload(&s_bot_slot, bot_src, bot_gx_fmt, bot_y0, bot_h_al);
 
         draw_screen_pass(
             s_top_target, &s_top_slot,
-            top_ready ? top : NULL,
+            top_draw ? top : NULL,
             NOX_3DS_TOP_W, NOX_3DS_TOP_H,
             C2D_Color32(0, 0, 0, 255),
             NOX_3DS_SWBUF_TOP
@@ -484,12 +501,18 @@ void nox_3ds_video_present_dual(const nox_3ds_screen_frame_t *top,
         );
 
         C3D_FrameEnd(0);
+    } else {
+        if (top_upload)
+            nox_3ds_invalidate_top_splash_tex();
+        if (bot_upload)
+            nox_3ds_swbuf_invalidate_bottom();
     }
 }
 
 void nox_3ds_video_present(const void *pixels, int w, int h, int pitch,
                            uint32_t sdl_format, bool is_linear)
 {
+    nox_3ds_invalidate_top_splash_tex();
     nox_3ds_screen_frame_t top;
     memset(&top, 0, sizeof(top));
     top.pixels      = pixels;
@@ -518,6 +541,9 @@ void nox_3ds_video_present_movie(const void *pixels, int w, int h, int pitch,
                                  uint32_t sdl_format, bool is_linear,
                                  int crop_x, int crop_y, int crop_w, int crop_h)
 {
+    nox_3ds_invalidate_top_splash_tex();
+    nox_3ds_swbuf_invalidate_bottom();
+
     if (!s_video_inited) {
         if (!nox_3ds_video_init(NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H))
             return;

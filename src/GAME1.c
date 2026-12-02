@@ -457,11 +457,18 @@ LABEL_45:
     NOX_INIT_LOG("step 030: sub_4317B0 => %p", (void*)result);
     if ( result )
     {
+#ifdef __3DS__
+      int v3ds_flush_migrated_cfg = 0;
+#endif
       NOX_INIT_LOG("step 031: check byte_5D4594[805856]=%d", *(int *)&byte_5D4594[805856]);
       if ( !*(_DWORD *)&byte_5D4594[805856] ) {
         NOX_INIT_LOG("step 031b: sub_4445C0()");
         sub_4445C0();
       }
+#ifdef __3DS__
+      if ( nox_3ds_migrate_o3ds_fast_gfx_once() )
+        v3ds_flush_migrated_cfg = 1;
+#endif
 
       NOX_INIT_LOG("step 032: sub_416190()");
       sub_416190();
@@ -536,6 +543,10 @@ LABEL_45:
                     if ( result )
                     {
                       NOX_INIT_LOG("step 050: post-init chain begin");
+#ifdef __3DS__
+                      if ( v3ds_flush_migrated_cfg )
+                        sub_433290((char *)&byte_587000[112]);
+#endif
                       sub_414C90();
                       sub_4D0A30();
                       sub_4D0E00();
@@ -41370,7 +41381,7 @@ int __cdecl sub_42EE30(int a1)
         sub_42F200(v6, a1);
         free(v4);
 #ifdef __3DS__
-        v7 = nox_3ds_get_state()->is_new_3ds ? 0x1000000 : 0x400000;
+        v7 = nox_3ds_get_state()->is_new_3ds ? 0x1000000 : 0xA00000;
         if ( *(_DWORD *)&v9[4] > 0 && (unsigned int)v7 / *(_DWORD *)&v9[4] > *(_DWORD *)&byte_5D4594[787172] )
           v7 = *(_DWORD *)&v9[4] * *(_DWORD *)&byte_5D4594[787172];
         result = 0;
@@ -43936,7 +43947,7 @@ int __cdecl sub_4317B0(char *a1, int a2)
         fclose(v5);
 #ifdef __3DS__
         if ( !nox_3ds_is_new_3ds() )
-          *(_DWORD *)&byte_5D4594[805852] = 0;
+          nox_3ds_apply_o3ds_fast_gfx();
 #endif
         sub_433290("nox.cfg");
         result = 1;
@@ -46114,15 +46125,21 @@ LABEL_6:
 }
 
 //----- (00434E80) --------------------------------------------------------
-char __cdecl sub_434E80(char a1, char a2, char a3)
+char __cdecl sub_434E80(int a1_raw, int a2_raw, int a3_raw)
 {
+  char a1 = (char)a1_raw;
+  char a2 = (char)a2_raw;
+  char a3 = (char)a3_raw;
   return *(_BYTE *)(*(_DWORD *)&byte_5D4594[3804668]
                   + (((unsigned __int8)(a3 & 0xF8) >> 3) | (4 * (a2 & 0xF8)) | ((a1 & 0xF8) << 7)));
 }
 
 //----- (00434EC0) --------------------------------------------------------
-char __cdecl sub_434EC0(char a1, char a2, char a3)
+char __cdecl sub_434EC0(int a1_raw, int a2_raw, int a3_raw)
 {
+  char a1 = (char)a1_raw;
+  char a2 = (char)a2_raw;
+  char a3 = (char)a3_raw;
   return *(_BYTE *)(*(_DWORD *)&byte_5D4594[3804668]
                   + (((unsigned __int8)(a3 & 0xF8) >> 3) | (8 * (a2 & 0xFC)) | ((a1 & 0xF8) << 8)));
 }
@@ -46270,8 +46287,11 @@ _BYTE *__cdecl sub_435150(_BYTE *a1, char *a2)
 }
 
 //----- (00435180) --------------------------------------------------------
-void __cdecl sub_435180(unsigned __int8 a1, unsigned __int8 a2, unsigned __int8 a3, int *a4)
+void __cdecl sub_435180(unsigned int a1_raw, unsigned int a2_raw, unsigned int a3_raw, int *a4)
 {
+  unsigned __int8 a1 = (unsigned __int8)a1_raw;
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
+  unsigned __int8 a3 = (unsigned __int8)a3_raw;
   unsigned __int8 v4; // al
   int result; // eax
 
@@ -46281,8 +46301,11 @@ void __cdecl sub_435180(unsigned __int8 a1, unsigned __int8 a2, unsigned __int8 
 }
 
 //----- (004351C0) --------------------------------------------------------
-void  __cdecl sub_4351C0(char a1, char a2, unsigned __int8 a3, int *a4)
+void  __cdecl sub_4351C0(int a1_raw, int a2_raw, unsigned int a3_raw, int *a4)
 {
+  char a1 = (char)a1_raw;
+  char a2 = (char)a2_raw;
+  unsigned __int8 a3 = (unsigned __int8)a3_raw;
   unsigned int r = (unsigned int)(unsigned char)a1;
   unsigned int g = (unsigned int)(unsigned char)a2;
   unsigned int b = (unsigned int)(unsigned char)a3;
@@ -46291,8 +46314,11 @@ void  __cdecl sub_4351C0(char a1, char a2, unsigned __int8 a3, int *a4)
 }
 
 //----- (00435200) --------------------------------------------------------
-void __cdecl sub_435200(char a1, char a2, unsigned __int8 a3, int *a4)
+void __cdecl sub_435200(int a1_raw, int a2_raw, unsigned int a3_raw, int *a4)
 {
+  char a1 = (char)a1_raw;
+  char a2 = (char)a2_raw;
+  unsigned __int8 a3 = (unsigned __int8)a3_raw;
   unsigned int r = (unsigned int)(unsigned char)a1;
   unsigned int g = (unsigned int)(unsigned char)a2;
   unsigned int b = (unsigned int)(unsigned char)a3;
@@ -46301,8 +46327,9 @@ void __cdecl sub_435200(char a1, char a2, unsigned __int8 a3, int *a4)
 }
 
 //----- (00435240) --------------------------------------------------------
-void __cdecl sub_435240(unsigned __int8 a1, _BYTE *a2, _BYTE *a3, char *a4)
+void __cdecl sub_435240(unsigned int a1_raw, _BYTE *a2, _BYTE *a3, char *a4)
 {
+  unsigned __int8 a1 = (unsigned __int8)a1_raw;
   int v4; // eax
   char result; // al
 
@@ -46314,8 +46341,9 @@ void __cdecl sub_435240(unsigned __int8 a1, _BYTE *a2, _BYTE *a3, char *a4)
 }
 
 //----- (00435280) --------------------------------------------------------
-void __cdecl sub_435280(__int16 a1, _BYTE *a2, _BYTE *a3, _BYTE *a4)
+void __cdecl sub_435280(int a1_raw, _BYTE *a2, _BYTE *a3, _BYTE *a4)
 {
+  __int16 a1 = (__int16)a1_raw;
   char result; // al
 
   *a2 = (unsigned __int16)(*(_WORD *)&byte_5D4594[3804364] & a1) >> byte_5D4594[3804376];
@@ -46984,21 +47012,28 @@ int sub_436100()
       v6 = *(_DWORD *)&byte_5D4594[811068];
     }
 #ifdef __3DS__
-    /* Keep isometric world viewport at centered 5:3 (640x384 -> GPU_LINEAR 400x240) */
-    v6 = NOX_3DS_VP_LEFT;
-    v7 = NOX_3DS_VP_TOP;
-    *(_DWORD *)&byte_5D4594[811068] = NOX_3DS_VP_LEFT;
-    *(_DWORD *)&byte_5D4594[811072] = NOX_3DS_VP_TOP;
-    *(_DWORD *)&byte_5D4594[811076] = NOX_3DS_VP_RIGHT;
-    *(_DWORD *)&byte_5D4594[811080] = NOX_3DS_VP_BOTTOM;
-    *(_DWORD *)&byte_5D4594[811100] = NOX_3DS_VP_W;
-    *(_DWORD *)&byte_5D4594[811104] = NOX_3DS_VP_H;
+    /* Keep isometric world viewport at centered 5:3 (400x240 native 1:1 on O3DS, 640x384 on N3DS) */
+    {
+      int vp_l, vp_t, vp_r, vp_b, vp_w, vp_h;
+      nox_3ds_get_top_viewport(&vp_l, &vp_t, &vp_r, &vp_b, &vp_w, &vp_h);
+      v6 = vp_l;
+      v7 = vp_t;
+      *(_DWORD *)&byte_5D4594[811068] = vp_l;
+      *(_DWORD *)&byte_5D4594[811072] = vp_t;
+      *(_DWORD *)&byte_5D4594[811076] = vp_r;
+      *(_DWORD *)&byte_5D4594[811080] = vp_b;
+      *(_DWORD *)&byte_5D4594[811100] = vp_w;
+      *(_DWORD *)&byte_5D4594[811104] = vp_h;
+    }
 #endif
     sub_430B50(v6, v7, *(int *)&byte_5D4594[811076], *(int *)&byte_5D4594[811080]);
     if ( *(_DWORD *)&byte_5D4594[2616328] )
       *(_DWORD *)&byte_5D4594[2614252] = sub_45A6F0(*(int *)&byte_5D4594[2616328]);
     if ( *(_DWORD *)&byte_5D4594[2650636] & 0x40000 )
     {
+#ifdef __3DS__
+      sub_437290();
+#endif
       v8 = !sub_436550();
       v9 = *(_DWORD *)&byte_5D4594[2650636];
       if ( v8 )
@@ -48106,8 +48141,9 @@ static void nox_3ds_ping_direct_ip_list(u_short default_port, uint32_t cookie, i
 #endif
 
 //----- (004375F0) --------------------------------------------------------
-int __cdecl sub_4375F0(const char *a1, __int16 a2, char *a3, int a4)
+int __cdecl sub_4375F0(const char *a1, int a2_raw, char *a3, int a4)
 {
+  __int16 a2 = (__int16)a2_raw;
   DWORD v4; // edx
   int v5; // edi
   __int16 v6; // cx
@@ -53537,7 +53573,11 @@ LABEL_24:
         int saved_cid = *(_DWORD *)&byte_5D4594[1097200];
 
         /* --- Pass 1: Top Screen (Primary SW buffer) --- */
-        nox_3ds_set_top_render_active(true);
+        int vp_l = NOX_3DS_VP_LEFT, vp_t = NOX_3DS_VP_TOP;
+        int vp_r = NOX_3DS_VP_RIGHT, vp_b = NOX_3DS_VP_BOTTOM;
+        int vp_w = NOX_3DS_VP_W, vp_h = NOX_3DS_VP_H;
+        nox_3ds_get_top_viewport(&vp_l, &vp_t, &vp_r, &vp_b, &vp_w, &vp_h);
+        nox_3ds_set_top_render_active(sub_43C700() && !(*(_DWORD *)&byte_5D4594[2650636] & 0x40000));
         sub_437180();
         v25 = (int *)sub_437250();
         sub_431720(v25);
@@ -53545,7 +53585,7 @@ LABEL_24:
         if ( do_present )
         {
           if ( sub_43C700() && !(*(_DWORD *)&byte_5D4594[2650636] & 0x40000) )
-            nox_3ds_set_top_crop(NOX_3DS_VP_LEFT, NOX_3DS_VP_TOP, NOX_3DS_VP_W, NOX_3DS_VP_H, true);
+            nox_3ds_set_top_crop(vp_l, vp_t, vp_w, vp_h, true);
           else
             nox_3ds_set_top_crop(0, 0, NOX_3DS_LOGICAL_W, NOX_3DS_LOGICAL_H, true);
         }
@@ -53586,10 +53626,10 @@ LABEL_24:
             th += 4;
             tx = aim_x - *(_DWORD *)&byte_5D4594[1097204];
             ty = aim_y - *(_DWORD *)&byte_5D4594[1097208];
-            if ( tx + tw + 4 > NOX_3DS_VP_RIGHT )  tx = NOX_3DS_VP_RIGHT - (tw + 4);
-            if ( tx < NOX_3DS_VP_LEFT )            tx = NOX_3DS_VP_LEFT;
-            if ( ty + th > NOX_3DS_VP_BOTTOM )     ty = NOX_3DS_VP_BOTTOM - th;
-            if ( ty < NOX_3DS_VP_TOP )             ty = NOX_3DS_VP_TOP;
+            if ( tx + tw + 4 > vp_r )  tx = vp_r - (tw + 4);
+            if ( tx < vp_l )           tx = vp_l;
+            if ( ty + th > vp_b )      ty = vp_b - th;
+            if ( ty < vp_t )           ty = vp_t;
             sub_49CF10(tx, ty, tw + 4, th);
             sub_434390(*(int *)&byte_5D4594[2589772]);
             sub_43FAF0(0, (void *)wtip, tx + 2, ty + 2, 0, 0);
@@ -53629,19 +53669,21 @@ LABEL_24:
                           && (nox_3ds_input_is_bottom_touch_active()
                               || (in3ds && (in3ds->touch_active || in3ds->touch_down
                                             || in3ds->touch_up))));
-          int bot_active = (!s_bot_was_gameplay
-                            || !world_mode
-                            || minimap_on
-                            || ui_drawer_open
-                            || sub_477600()
-                            || ui_touch
-                            || (in3ds && in3ds->keys_down != 0));
+          int bot_interactive = (!s_bot_was_gameplay
+                                 || !world_mode
+                                 || ui_drawer_open
+                                 || sub_477600()
+                                 || ui_touch
+                                 || (in3ds && in3ds->keys_down != 0));
           int skip_bot = 0;
           s_bot_was_gameplay = 1;
-          if ( do_present && !bot_active )
+          if ( do_present && !bot_interactive )
           {
+            /* Throttle idle Bottom-screen HUD + minimap redraws:
+             * 15 Hz (every 2nd frame) on New 3DS, 10 Hz (every 3rd frame) on Old 3DS. */
+            unsigned int bot_period = nox_3ds_get_state()->is_new_3ds ? 2u : 3u;
             ++s_bot_idle_tick;
-            if ( (s_bot_idle_tick & 1u) != 0u )
+            if ( (s_bot_idle_tick % bot_period) != 0u )
               skip_bot = 1;
           }
           else
@@ -55351,8 +55393,9 @@ int __cdecl sub_43FE30(int a1, unsigned __int16 a2)
 }
 
 //----- (0043FE90) --------------------------------------------------------
-int __cdecl sub_43FE90(int a1, __int16 a2, int xLeft, int yTop)
+int __cdecl sub_43FE90(int a1, int a2_raw, int xLeft, int yTop)
 {
+  __int16 a2 = (__int16)a2_raw;
   int v4; // edx
   int v5; // ebp
   int v7; // edi
@@ -56178,8 +56221,9 @@ void sub_440A20(wchar_t *a1, ...)
 }
 
 //----- (00440A50) --------------------------------------------------------
-int __cdecl sub_440A50(int a1, char a2, int a3)
+int __cdecl sub_440A50(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int v3; // esi
 
   if ( a2 != 3 )
@@ -56212,8 +56256,9 @@ int __cdecl sub_440AC0(wchar_t *a1)
 }
 
 //----- (00440B00) --------------------------------------------------------
-int __cdecl sub_440B00(int a1, char a2, int a3)
+int __cdecl sub_440B00(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int v3; // eax
 
   if ( a2 != 2 )
@@ -56228,8 +56273,9 @@ int __cdecl sub_440B00(int a1, char a2, int a3)
 }
 
 //----- (00440B50) --------------------------------------------------------
-int __cdecl sub_440B50(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_440B50(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   int result; // eax
   wchar_t v4[128]; // [esp+0h] [ebp-100h]
 
@@ -56288,8 +56334,9 @@ char *__cdecl sub_440BC0(int a1, unsigned __int8 a2, int a3)
 // 440BC0: using guessed type char var_80[128];
 
 //----- (00440C90) --------------------------------------------------------
-int __cdecl sub_440C90(int a1, char a2)
+int __cdecl sub_440C90(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 == 1 )
     return 0;
   sub_46A4B0((wchar_t *)(*(_DWORD *)&byte_5D4594[823700] + 8), 0);
@@ -56297,8 +56344,9 @@ int __cdecl sub_440C90(int a1, char a2)
 }
 
 //----- (00440CC0) --------------------------------------------------------
-int __cdecl sub_440CC0(int a1, char a2)
+int __cdecl sub_440CC0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_4185B0();
@@ -56306,8 +56354,9 @@ int __cdecl sub_440CC0(int a1, char a2)
 }
 
 //----- (00440CE0) --------------------------------------------------------
-int __cdecl sub_440CE0(int a1, char a2, int a3)
+int __cdecl sub_440CE0(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int result; // eax
   char *v4; // ebx
   const wchar_t *v5; // eax
@@ -56349,8 +56398,9 @@ int sub_440D70()
 }
 
 //----- (00440D80) --------------------------------------------------------
-int __cdecl sub_440D80(int a1, char a2, int a3)
+int __cdecl sub_440D80(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v4; // eax
 
   if ( a2 != 2 )
@@ -56363,8 +56413,9 @@ int __cdecl sub_440D80(int a1, char a2, int a3)
 }
 
 //----- (00440DD0) --------------------------------------------------------
-int __cdecl sub_440DD0(int a1, char a2)
+int __cdecl sub_440DD0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
 
   if ( a2 != 1 )
@@ -56376,8 +56427,9 @@ int __cdecl sub_440DD0(int a1, char a2)
 }
 
 //----- (00440E10) --------------------------------------------------------
-int __cdecl sub_440E10(int a1, char a2, int a3)
+int __cdecl sub_440E10(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v4; // eax
 
   if ( a2 != 3 )
@@ -56389,8 +56441,9 @@ int __cdecl sub_440E10(int a1, char a2, int a3)
 }
 
 //----- (00440E60) --------------------------------------------------------
-int __cdecl sub_440E60(int a1, char a2)
+int __cdecl sub_440E60(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
 
   if ( a2 != 2 )
@@ -56405,8 +56458,9 @@ int __cdecl sub_440E60(int a1, char a2)
 }
 
 //----- (00440EB0) --------------------------------------------------------
-int __cdecl sub_440EB0(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_440EB0(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   unsigned __int16 v4; // ax
   wchar_t *v5; // eax
   int v6; // [esp-4h] [ebp-8h]
@@ -56431,8 +56485,9 @@ int __cdecl sub_440EB0(int a1, unsigned __int8 a2, int a3)
 }
 
 //----- (00440F50) --------------------------------------------------------
-int __cdecl sub_440F50(int a1, char a2)
+int __cdecl sub_440F50(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
 
   if ( a2 != 2 )
@@ -56444,8 +56499,9 @@ int __cdecl sub_440F50(int a1, char a2)
 }
 
 //----- (00440F90) --------------------------------------------------------
-int __cdecl sub_440F90(int a1, char a2)
+int __cdecl sub_440F90(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
 
   if ( a2 != 2 )
@@ -56457,8 +56513,9 @@ int __cdecl sub_440F90(int a1, char a2)
 }
 
 //----- (00440FD0) --------------------------------------------------------
-int __cdecl sub_440FD0(int a1, char a2)
+int __cdecl sub_440FD0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_43DDE0(1);
@@ -56466,8 +56523,9 @@ int __cdecl sub_440FD0(int a1, char a2)
 }
 
 //----- (00440FF0) --------------------------------------------------------
-int __cdecl sub_440FF0(int a1, char a2)
+int __cdecl sub_440FF0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_43DDE0(0);
@@ -56475,8 +56533,9 @@ int __cdecl sub_440FF0(int a1, char a2)
 }
 
 //----- (00441010) --------------------------------------------------------
-int __cdecl sub_441010(int a1, char a2)
+int __cdecl sub_441010(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   int v3; // eax
 
   if ( a2 != 2 )
@@ -56488,8 +56547,9 @@ int __cdecl sub_441010(int a1, char a2)
 }
 
 //----- (00441030) --------------------------------------------------------
-int __cdecl sub_441030(int a1, char a2)
+int __cdecl sub_441030(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   int v3; // eax
 
   if ( a2 != 2 )
@@ -56681,8 +56741,9 @@ int sub_4412E0()
 }
 
 //----- (004413C0) --------------------------------------------------------
-int __cdecl sub_4413C0(int a1, char a2)
+int __cdecl sub_4413C0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   unsigned __int8 *v3; // esi
   wchar_t *v4; // eax
 
@@ -56770,8 +56831,9 @@ int sub_441530()
 }
 
 //----- (00441550) --------------------------------------------------------
-int __cdecl sub_441550(int a1, char a2)
+int __cdecl sub_441550(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   char *v2; // esi
   int v4; // edi
   int v5; // eax
@@ -56821,8 +56883,9 @@ int __cdecl sub_441550(int a1, char a2)
 }
 
 //----- (004416B0) --------------------------------------------------------
-int __cdecl sub_4416B0(int a1, char a2)
+int __cdecl sub_4416B0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_4467F0();
@@ -56830,8 +56893,9 @@ int __cdecl sub_4416B0(int a1, char a2)
 }
 
 //----- (004416D0) --------------------------------------------------------
-int __cdecl sub_4416D0(int a1, char a2)
+int __cdecl sub_4416D0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_48D7B0();
@@ -56902,8 +56966,9 @@ void __cdecl sub_4417E0(wchar_t *a1, const char *a2)
 // 4417E0: using guessed type char var_C0[64];
 
 //----- (00441870) --------------------------------------------------------
-int __cdecl sub_441870(int a1, char a2, int a3)
+int __cdecl sub_441870(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int result; // eax
   char v4[256]; // [esp+0h] [ebp-100h]
 
@@ -56921,8 +56986,9 @@ int __cdecl sub_441870(int a1, char a2, int a3)
 }
 
 //----- (004418D0) --------------------------------------------------------
-int __cdecl sub_4418D0(int a1, char a2)
+int __cdecl sub_4418D0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   *(_DWORD *)&byte_5D4594[2650636] |= 0x1000000u;
@@ -56930,8 +56996,9 @@ int __cdecl sub_4418D0(int a1, char a2)
 }
 
 //----- (004418F0) --------------------------------------------------------
-int __cdecl sub_4418F0(int a1, char a2)
+int __cdecl sub_4418F0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   if ( a2 != 2 )
     return 0;
   sub_413C00();
@@ -56939,8 +57006,9 @@ int __cdecl sub_4418F0(int a1, char a2)
 }
 
 //----- (00441910) --------------------------------------------------------
-int __cdecl sub_441910(int a1, char a2, int a3)
+int __cdecl sub_441910(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int v4; // eax
   int v5; // ebx
   wchar_t *v6; // eax
@@ -57153,8 +57221,9 @@ int sub_441D30()
 }
 
 //----- (00441D80) --------------------------------------------------------
-int __cdecl sub_441D80(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_441D80(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   const char *v4; // edi
   char *v5; // esi
   int v6; // eax
@@ -57237,8 +57306,9 @@ int sub_441F00()
 }
 
 //----- (00441F50) --------------------------------------------------------
-int __cdecl sub_441F50(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_441F50(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   char *i; // esi
   unsigned __int8 v5; // al
 
@@ -57259,8 +57329,9 @@ int __cdecl sub_441F50(int a1, unsigned __int8 a2, int a3)
 }
 
 //----- (00441FC0) --------------------------------------------------------
-int __cdecl sub_441FC0(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_441FC0(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   int v4; // eax
   int v5; // edi
   char *i; // ebp
@@ -57301,8 +57372,9 @@ int __cdecl sub_441FC0(int a1, unsigned __int8 a2, int a3)
 }
 
 //----- (00442070) --------------------------------------------------------
-int __cdecl sub_442070(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_442070(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   int v4; // edi
   char *i; // esi
   int v6; // eax
@@ -57382,8 +57454,9 @@ int sub_4421A0()
 }
 
 //----- (00442210) --------------------------------------------------------
-int __cdecl sub_442210(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_442210(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   int result; // eax
   char *v4; // eax
   wchar_t v5[128]; // [esp+4h] [ebp-100h]
@@ -57414,8 +57487,9 @@ int __cdecl sub_442210(int a1, unsigned __int8 a2, int a3)
 }
 
 //----- (004422D0) --------------------------------------------------------
-int __cdecl sub_4422D0(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_4422D0(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   const wchar_t *v3; // eax
   int v4; // esi
   int v5; // esi
@@ -57449,8 +57523,9 @@ int __cdecl sub_4422D0(int a1, unsigned __int8 a2, int a3)
 }
 
 //----- (00442340) --------------------------------------------------------
-int __cdecl sub_442340(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_442340(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   const wchar_t *v3; // eax
   int v4; // eax
   int v6; // eax
@@ -57585,8 +57660,9 @@ int sub_4424C0()
 }
 
 //----- (004424F0) --------------------------------------------------------
-int __cdecl sub_4424F0(int a1, char a2, int a3)
+int __cdecl sub_4424F0(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
 
   if ( a2 == 3 )
@@ -57611,8 +57687,9 @@ LABEL_6:
 }
 
 //----- (00442590) --------------------------------------------------------
-int __cdecl sub_442590(int a1, char a2, int a3)
+int __cdecl sub_442590(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   wchar_t *v5; // [esp-4h] [ebp-Ch]
 
@@ -57641,8 +57718,9 @@ LABEL_6:
 }
 
 //----- (00442670) --------------------------------------------------------
-int __cdecl sub_442670(int a1, char a2, int a3)
+int __cdecl sub_442670(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   wchar_t *v5; // [esp-4h] [ebp-Ch]
 
@@ -57736,8 +57814,9 @@ int sub_442810()
 }
 
 //----- (00442840) --------------------------------------------------------
-int __cdecl sub_442840(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_442840(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   int v3; // ebx
   unsigned int v5; // edx
   char *v6; // edi
@@ -57787,8 +57866,9 @@ int __cdecl sub_442840(int a1, unsigned __int8 a2, int a3)
 // 442840: using guessed type char var_80[128];
 
 //----- (00442950) --------------------------------------------------------
-int __cdecl sub_442950(int a1, char a2, int a3)
+int __cdecl sub_442950(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   wchar_t *v5; // [esp-4h] [ebp-10h]
 
@@ -57839,8 +57919,9 @@ LABEL_13:
 }
 
 //----- (00442B00) --------------------------------------------------------
-int __cdecl sub_442B00(int a1, char a2, int a3)
+int __cdecl sub_442B00(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   int v4; // esi
   char *v5; // ebx
@@ -57897,8 +57978,9 @@ LABEL_16:
 }
 
 //----- (00442C90) --------------------------------------------------------
-int __cdecl sub_442C90(int a1, char a2, int a3)
+int __cdecl sub_442C90(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   wchar_t *v4; // eax
   unsigned __int16 *v6; // esi
@@ -57979,8 +58061,9 @@ LABEL_9:
 }
 
 //----- (00442ED0) --------------------------------------------------------
-int __cdecl sub_442ED0(int a1, char a2, int a3)
+int __cdecl sub_442ED0(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   unsigned __int16 *v4; // esi
   wchar_t *v6; // eax
@@ -58040,8 +58123,9 @@ LABEL_12:
 }
 
 //----- (00443050) --------------------------------------------------------
-int __cdecl sub_443050(int a1, char a2, int a3)
+int __cdecl sub_443050(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int v3; // edi
   wchar_t *v4; // eax
   wchar_t *v6; // eax
@@ -58083,8 +58167,9 @@ LABEL_7:
 }
 
 //----- (00443160) --------------------------------------------------------
-int __cdecl sub_443160(int a1, char a2, int a3)
+int __cdecl sub_443160(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v4; // edi
   char *v5; // eax
   char *v6; // esi
@@ -58144,8 +58229,9 @@ int sub_443280()
 }
 
 //----- (004432B0) --------------------------------------------------------
-int __cdecl sub_4432B0(int a1, char a2, int a3)
+int __cdecl sub_4432B0(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   char *v4; // eax
   char *v5; // esi
   wchar_t *v6; // eax
@@ -58177,8 +58263,9 @@ int __cdecl sub_4432B0(int a1, char a2, int a3)
 }
 
 //----- (00443380) --------------------------------------------------------
-int __cdecl sub_443380(int a1, char a2, int a3)
+int __cdecl sub_443380(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   int v3; // esi
   const wchar_t *v5; // eax
   int v6; // eax
@@ -58212,8 +58299,9 @@ int __cdecl sub_443380(int a1, char a2, int a3)
 }
 
 //----- (00443400) --------------------------------------------------------
-int __cdecl sub_443400(int a1, char a2, int a3)
+int __cdecl sub_443400(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   char *v4; // esi
   const wchar_t *v5; // eax
   unsigned __int8 v6; // al
@@ -58231,8 +58319,9 @@ int __cdecl sub_443400(int a1, char a2, int a3)
 }
 
 //----- (00443440) --------------------------------------------------------
-int __cdecl sub_443440(int a1, char a2, int a3)
+int __cdecl sub_443440(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   const wchar_t *v4; // esi
   char *v5; // edi
   unsigned __int16 v6; // ax
@@ -58314,8 +58403,9 @@ int sub_443600()
 }
 
 //----- (00443610) --------------------------------------------------------
-int __cdecl sub_443610(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_443610(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   wchar_t **v3; // esi
   int v4; // eax
   int v5; // eax
@@ -58352,8 +58442,9 @@ LABEL_9:
 }
 
 //----- (004436E0) --------------------------------------------------------
-int __cdecl sub_4436E0(int a1, unsigned __int8 a2, int a3)
+int __cdecl sub_4436E0(int a1, unsigned int a2_raw, int a3)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   wchar_t **v3; // esi
   int v4; // eax
   int v5; // eax
@@ -58390,8 +58481,9 @@ LABEL_9:
 }
 
 //----- (004437B0) --------------------------------------------------------
-int __cdecl sub_4437B0(int a1, char a2)
+int __cdecl sub_4437B0(int a1, int a2_raw)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v3; // eax
   int v4; // [esp-4h] [ebp-4h]
 
@@ -58408,8 +58500,9 @@ int __cdecl sub_4437B0(int a1, char a2)
 }
 
 //----- (00443810) --------------------------------------------------------
-int __cdecl sub_443810(int a1, char a2, int a3)
+int __cdecl sub_443810(int a1, int a2_raw, int a3)
 {
+  char a2 = (char)a2_raw;
   wchar_t *v4; // eax
   wchar_t v5[128]; // [esp+0h] [ebp-100h]
 
@@ -58467,8 +58560,9 @@ int __cdecl sub_4438A0(int a1)
 }
 
 //----- (004439B0) --------------------------------------------------------
-int __cdecl sub_4439B0(int a1, unsigned __int8 a2)
+int __cdecl sub_4439B0(int a1, unsigned int a2_raw)
 {
+  unsigned __int8 a2 = (unsigned __int8)a2_raw;
   wchar_t *v2; // eax
   int result; // eax
   wchar_t *v4; // eax
@@ -59166,6 +59260,14 @@ LABEL_27:
   {
     v4 = 16;
     v5 = 100;
+#ifdef __3DS__
+    if ( !nox_3ds_is_new_3ds() )
+    {
+      nox_3ds_apply_o3ds_fast_gfx();
+      goto LABEL_30;
+    }
+    *(_DWORD *)&byte_587000[154960] = 1;
+#endif
     *(_DWORD *)&byte_587000[80812] = 1;
     *(_DWORD *)&byte_5D4594[805844] = 1;
     *(_DWORD *)&byte_587000[80820] = 1;

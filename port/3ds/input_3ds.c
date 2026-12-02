@@ -90,6 +90,7 @@ static void get_top_viewport_bounds(int *out_l, int *out_t, int *out_r, int *out
     int t = NOX_3DS_VP_TOP;
     int r = NOX_3DS_VP_RIGHT;
     int b = NOX_3DS_VP_BOTTOM;
+    nox_3ds_get_top_viewport(&l, &t, &r, &b, NULL, NULL);
 
     int *vp = (int *)(void *)sub_437250();
     if (vp && (vp[2] - vp[0]) >= 64 && (vp[3] - vp[1]) >= 64) {
@@ -519,6 +520,7 @@ void nox_3ds_input_process_hybrid(void)
     if (world_mode) {
         int vp_l, vp_t, vp_r, vp_b, cx, cy;
         get_top_viewport_bounds(&vp_l, &vp_t, &vp_r, &vp_b, &cx, &cy);
+        float vp_scale = (float)(vp_r - vp_l + 1) / (float)NOX_3DS_VP_W;
 
         bool l_down = (l_held && !g_prev_l_held);
         bool l_up   = (!l_held && g_prev_l_held);
@@ -531,9 +533,9 @@ void nox_3ds_input_process_hybrid(void)
 
         if (l_held) {
             if (g_in.touch_active) {
-                /* TRACKPAD MODE: Match exact bottom touch scaled location directly */
-                g_in.world_aim_x = g_in.bottom_touch_x;
-                g_in.world_aim_y = g_in.bottom_touch_y;
+                /* TRACKPAD MODE: Scale 320x240 bottom touch proportionally across active Top viewport */
+                g_in.world_aim_x = vp_l + ((int)g_in.touch_x * (vp_r - vp_l)) / (NOX_3DS_BOT_W - 1);
+                g_in.world_aim_y = vp_t + ((int)g_in.touch_y * (vp_b - vp_t)) / (NOX_3DS_BOT_H - 1);
                 g_free_aim_x = (float)g_in.world_aim_x;
                 g_free_aim_y = (float)g_in.world_aim_y;
                 
@@ -553,11 +555,12 @@ void nox_3ds_input_process_hybrid(void)
                 }
 
                 if (cstick_active) {
-                    g_free_aim_x += cnx * cmag * g_in.cstick_cfg.free_speed;
-                    g_free_aim_y += cny * cmag * g_in.cstick_cfg.free_speed;
+                    float eff_speed = g_in.cstick_cfg.free_speed * vp_scale;
+                    g_free_aim_x += cnx * cmag * eff_speed;
+                    g_free_aim_y += cny * cmag * eff_speed;
                 }
 
-                /* Clamp strictly to the 400x240 Top Screen viewport bounds */
+                /* Clamp strictly to the active Top Screen viewport bounds */
                 if (g_free_aim_x < (float)vp_l) g_free_aim_x = (float)vp_l;
                 if (g_free_aim_x > (float)vp_r) g_free_aim_x = (float)vp_r;
                 if (g_free_aim_y < (float)vp_t) g_free_aim_y = (float)vp_t;
@@ -588,13 +591,13 @@ void nox_3ds_input_process_hybrid(void)
             }
 
             if (cstick_active) {
-                /* Direct C-Stick aim on tight fixed radius (~18px) */
+                /* Direct C-Stick aim on tight fixed radius (~15px physical) */
                 g_aim_dir_x = cnx;
                 g_aim_dir_y = cny;
                 g_world_aim_orient = orientation_from_vec(g_aim_dir_x, g_aim_dir_y);
             } else {
                 /* When walking with Circle Pad and not touching C-Stick, smoothly
-                 * keep the ~18px close-aim probe directly ahead of the hero so
+                 * keep the close-aim probe directly ahead of the hero so
                  * adjacent doors, chests, and items highlight naturally! */
                 float lx = (float)g_in.cpad_x / 156.0f;
                 float ly = -(float)g_in.cpad_y / 156.0f;
@@ -606,7 +609,7 @@ void nox_3ds_input_process_hybrid(void)
                 }
             }
 
-            float r = g_in.cstick_cfg.close_radius;
+            float r = g_in.cstick_cfg.close_radius * vp_scale;
             int ax = cx + (int)lrintf(g_aim_dir_x * r);
             int ay = cy + (int)lrintf(g_aim_dir_y * r);
             if (ax < vp_l) ax = vp_l;

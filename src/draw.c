@@ -462,6 +462,14 @@ static uint16_t g_3ds_world_tooltip[256];
 static uint16_t *g_3ds_top_splash_pixels = NULL;
 static int g_3ds_top_splash_w = 0;
 static int g_3ds_top_splash_h = 0;
+static int g_3ds_top_splash_in_tex = 0;      /* 1 = s_top_slot currently holds g_3ds_top_splash_pixels */
+static int g_3ds_top_splash_presenting = 0;  /* 1 = fresh splash upload, 2 = reuse_tex splash */
+
+void nox_3ds_invalidate_top_splash_tex(void)
+{
+    g_3ds_top_splash_in_tex = 0;
+    g_3ds_top_splash_presenting = 0;
+}
 
 static void nox_3ds_free_top_splash(void)
 {
@@ -469,6 +477,8 @@ static void nox_3ds_free_top_splash(void)
     g_3ds_top_splash_pixels = NULL;
     g_3ds_top_splash_w = 0;
     g_3ds_top_splash_h = 0;
+    g_3ds_top_splash_in_tex = 0;
+    g_3ds_top_splash_presenting = 0;
 }
 
 void nox_3ds_capture_top_splash(void)
@@ -491,6 +501,7 @@ void nox_3ds_capture_top_splash(void)
     g_3ds_top_splash_pixels = buf;
     g_3ds_top_splash_w = w;
     g_3ds_top_splash_h = h;
+    g_3ds_top_splash_in_tex = 0;
 }
 
 bool nox_3ds_has_top_splash(void)
@@ -502,6 +513,15 @@ bool nox_3ds_present_top_splash(void)
 {
     if (!g_3ds_top_splash_pixels || !g_backbuffer1 || !g_backbuffer1->pixels)
         return false;
+
+    if (g_3ds_top_splash_in_tex) {
+        /* Static Main Menu Top splash is already resident in PICA200 VRAM:
+         * skip 614 KB CPU memcpy + 983 KB DCache flush + 983 KB GX Morton DMA! */
+        nox_3ds_font_clear_screen(NOX_3DS_SWBUF_TOP);
+        g_3ds_top_splash_presenting = 2;
+        return true;
+    }
+
     int w = g_3ds_top_splash_w;
     int h = g_3ds_top_splash_h;
     if (w > g_backbuffer1->w) w = g_backbuffer1->w;
@@ -514,6 +534,7 @@ bool nox_3ds_present_top_splash(void)
                (size_t)w * sizeof(uint16_t));
     }
     nox_3ds_font_clear_screen(NOX_3DS_SWBUF_TOP);
+    g_3ds_top_splash_presenting = 1;
     return true;
 }
 
@@ -1563,6 +1584,8 @@ void sdl_present()
         );
         g_3ds_bot_frame_ready        = 0;
         g_3ds_bot_has_frame          = 0;
+        g_3ds_top_splash_in_tex      = 0;
+        g_3ds_top_splash_presenting  = 0;
         g_3ds_top_crop_valid         = 0;
         g_3ds_cursor_already_blitted = 0;
         nox_3ds_font_clear_all();
@@ -1578,6 +1601,7 @@ void sdl_present()
         top_frame.pitch      = srcsurf->pitch;
         top_frame.sdl_format = srcsurf->format ? srcsurf->format->format : g_format;
         top_frame.is_linear  = (srcsurf->is_linear != 0);
+        top_frame.reuse_tex  = (g_3ds_top_splash_presenting == 2);
 
         if (g_3ds_top_crop_valid && !g_present_is_movie) {
             top_frame.crop_x      = g_3ds_top_crop_x;
@@ -1611,6 +1635,8 @@ void sdl_present()
             bot_ptr = &bot_frame;
         }
 
+        g_3ds_top_splash_in_tex     = (g_3ds_top_splash_presenting != 0) ? 1 : 0;
+        g_3ds_top_splash_presenting = 0;
         nox_3ds_video_present_dual(&top_frame, bot_ptr);
     }
     /* Clear Top queue for next frame; Bottom queue persists across reuse_tex
@@ -3514,31 +3540,47 @@ void sub_4AD1E0()
 
     if (!result)
     {
+        int x_start  = 0;
+        int blocks16 = *(_DWORD *)&byte_5D4594[3801800];
+        int row_pad  = dword_974868;
 #ifdef __3DS__
         {
             /* Resolve pixel-exact bit-15 occlusion for Top native glyphs before upload */
+            int full_w = *(_DWORD *)&byte_5D4594[3801784];
+            int full_h = *(_DWORD *)&byte_5D4594[3801788];
             nox_3ds_font_resolve_occlusion(
                 NOX_3DS_SWBUF_TOP,
                 *(uint16_t ***)&byte_5D4594[3798784],
-                *(_DWORD *)&byte_5D4594[3801784],
-                *(_DWORD *)&byte_5D4594[3801788]
+                full_w,
+                full_h
             );
             int y_start = 0;
-            int y_end   = *(_DWORD *)&byte_5D4594[3801788];
-            if (g_3ds_top_crop_valid && g_3ds_top_crop_h > 0) {
-                /* Include 2-row guard band for GPU_LINEAR edge filtering */
+            int y_end   = full_h;
+            int x_end   = full_w;
+            if (g_3ds_top_crop_valid && g_3ds_top_crop_h > 0 && g_3ds_top_crop_w > 0) {
+                /* Include 2px guard band for GPU_LINEAR edge filtering */
                 int cy = g_3ds_top_crop_y - 2;
                 int ce = g_3ds_top_crop_y + g_3ds_top_crop_h + 2;
                 if (cy < 0) cy = 0;
-                if (ce > y_end) ce = y_end;
+                if (ce > full_h) ce = full_h;
                 if (cy < ce) {
                     y_start = cy;
                     y_end   = ce;
                 }
+                int cx = (g_3ds_top_crop_x - 2) & ~15;
+                int xe = (g_3ds_top_crop_x + g_3ds_top_crop_w + 2 + 15) & ~15;
+                if (cx < 0) cx = 0;
+                if (xe > full_w) xe = full_w;
+                if (cx < xe) {
+                    x_start = cx;
+                    x_end   = xe;
+                }
             }
+            blocks16 = (x_end - x_start) >> 4;
+            row_pad  = g_backbuffer1->pitch - ((x_end - x_start) << 1);
             v2 = y_end - y_start;
             v3 = (*(_WORD ***)&byte_5D4594[3798784]) + y_start;
-            v1 = (_WORD *)(void *)((char *)v1 + (size_t)y_start * (size_t)g_backbuffer1->pitch);
+            v1 = (_WORD *)(void *)((char *)v1 + (size_t)y_start * (size_t)g_backbuffer1->pitch) + x_start;
         }
 #else
         v2 = *(_DWORD *)&byte_5D4594[3801788];          // height
@@ -3547,8 +3589,8 @@ void sub_4AD1E0()
 
         while (v2 > 0)
         {
-            v4 = *v3;                                   // src row
-            v5 = *(_DWORD *)&byte_5D4594[3801800];      // blocks per row (width / 16)
+            v4 = (*v3) + x_start;                       // src row + horizontal crop offset
+            v5 = blocks16;                              // blocks per row (cropped width / 16)
 
             if ((((uintptr_t)v4 | (uintptr_t)v1) & 3u) == 0u)
             {
@@ -3601,7 +3643,7 @@ void sub_4AD1E0()
                 }
             }
 
-            v1 = (_WORD *)((char *)v1 + dword_974868);
+            v1 = (_WORD *)((char *)v1 + row_pad);
             ++v3;
             v2--;
         }

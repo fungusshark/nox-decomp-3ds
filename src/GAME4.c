@@ -46093,8 +46093,9 @@ LABEL_22:
 }
 
 //----- (0052C190) --------------------------------------------------------
-int __cdecl sub_52C190(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C190(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-Ch]
 
@@ -46108,8 +46109,9 @@ int __cdecl sub_52C190(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C1E0) --------------------------------------------------------
-int __cdecl sub_52C1E0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C1E0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46123,8 +46125,9 @@ int __cdecl sub_52C1E0(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C230) --------------------------------------------------------
-int __cdecl sub_52C230(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C230(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
 
   if ( !*a5 )
@@ -46136,8 +46139,9 @@ int __cdecl sub_52C230(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C270) --------------------------------------------------------
-int __cdecl sub_52C270(int a1, int a2, int a3, int a4, int *a5, __int16 a6)
+int __cdecl sub_52C270(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  __int16 a6 = (__int16)a6_raw;
   if ( !*a5 )
     return 0;
   sub_4FF380(*a5, 10, 12 * a6 * *(_WORD *)&byte_5D4594[2649704], a6);
@@ -46146,8 +46150,9 @@ int __cdecl sub_52C270(int a1, int a2, int a3, int a4, int *a5, __int16 a6)
 }
 
 //----- (0052C2C0) --------------------------------------------------------
-int __cdecl sub_52C2C0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C2C0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   int v8; // ecx
   __int16 v9; // dx
@@ -46179,8 +46184,9 @@ LABEL_6:
 }
 
 //----- (0052C350) --------------------------------------------------------
-int __cdecl sub_52C350(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C350(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   int result; // eax
 
   result = *a5;
@@ -46194,8 +46200,9 @@ int __cdecl sub_52C350(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C390) --------------------------------------------------------
-int __cdecl sub_52C390(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C390(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46279,8 +46286,9 @@ LABEL_12:
 }
 
 //----- (0052C530) --------------------------------------------------------
-int __cdecl sub_52C530(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C530(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   int *v6; // edi
   int v8; // eax
   __int16 v9; // si
@@ -46340,8 +46348,9 @@ int __cdecl sub_52C5A0(int a1, int a2, int a3, int a4, int *a5, int a6)
 }
 
 //----- (0052C640) --------------------------------------------------------
-int __cdecl sub_52C640(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C640(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46354,8 +46363,9 @@ int __cdecl sub_52C640(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C680) --------------------------------------------------------
-int __cdecl sub_52C680(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C680(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46369,8 +46379,9 @@ int __cdecl sub_52C680(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C6D0) --------------------------------------------------------
-int __cdecl sub_52C6D0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C6D0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46399,8 +46410,9 @@ int __cdecl sub_52C720(int a1, int a2, int a3, int a4, int *a5, int a6)
 }
 
 //----- (0052C750) --------------------------------------------------------
-int __cdecl sub_52C750(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C750(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   int result; // eax
 
   result = *a5;
@@ -46473,8 +46485,9 @@ int __cdecl sub_52C790(int a1, int a2, int a3, int a4, int a5, int a6)
 }
 
 //----- (0052C8D0) --------------------------------------------------------
-int __cdecl sub_52C8D0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C8D0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   if ( !*a5 )
     return 0;
   sub_4FF380(*a5, 6, 60 * *(_WORD *)&byte_5D4594[2649704], a6);
@@ -46492,8 +46505,9 @@ int __cdecl sub_52C910(int a1)
 }
 
 //----- (0052C920) --------------------------------------------------------
-int __cdecl sub_52C920(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C920(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   int result; // eax
 
   result = *a5;
@@ -46515,8 +46529,9 @@ int __cdecl sub_52C920(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C980) --------------------------------------------------------
-int __cdecl sub_52C980(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C980(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // di
   float v8; // [esp+0h] [ebp-Ch]
 
@@ -46531,8 +46546,9 @@ int __cdecl sub_52C980(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052C9E0) --------------------------------------------------------
-int __cdecl sub_52C9E0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52C9E0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // di
   float v8; // [esp+0h] [ebp-Ch]
 
@@ -46546,8 +46562,9 @@ int __cdecl sub_52C9E0(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052CA30) --------------------------------------------------------
-int __cdecl sub_52CA30(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52CA30(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46895,8 +46912,9 @@ void __cdecl sub_52D060(int a1, int a2)
 }
 
 //----- (0052D110) --------------------------------------------------------
-int __cdecl sub_52D110(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52D110(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46909,8 +46927,9 @@ int __cdecl sub_52D110(int a1, int a2, int a3, int a4, int *a5, char a6)
 }
 
 //----- (0052D150) --------------------------------------------------------
-int __cdecl sub_52D150(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52D150(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46929,8 +46948,9 @@ int sub_52D190()
 }
 
 //----- (0052D1A0) --------------------------------------------------------
-int __cdecl sub_52D1A0(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52D1A0(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-8h]
 
@@ -46999,8 +47019,9 @@ int __cdecl sub_52D1E0(int a1, int a2, int a3, int a4, int a5)
 }
 
 //----- (0052D330) --------------------------------------------------------
-int __cdecl sub_52D330(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52D330(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   int result; // eax
   _DWORD *v7; // eax
   int v8; // eax
@@ -47583,8 +47604,9 @@ __int16 __cdecl sub_52DEC0(int a1, int a2)
 }
 
 //----- (0052DF40) --------------------------------------------------------
-int __cdecl sub_52DF40(int a1, int a2, int a3, int a4, int *a5, char a6)
+int __cdecl sub_52DF40(int a1, int a2, int a3, int a4, int *a5, int a6_raw)
 {
+  char a6 = (char)a6_raw;
   __int16 v7; // ax
   float v8; // [esp+0h] [ebp-Ch]
 
