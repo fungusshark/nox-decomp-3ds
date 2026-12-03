@@ -314,7 +314,12 @@ static bool cfg_long(const char *v, long *out)
 {
     char *end;
     long n = strtol(v, &end, 10);
-    if (end == v || *end != '\0')
+    if (end == v)
+        return false;
+    /* fgets() leaves "\n" (or "\r\n") on the value; allow trailing blanks/comment only. */
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+        ++end;
+    if (*end != '\0' && *end != '#' && *end != ';')
         return false;
     *out = n;
     return true;
