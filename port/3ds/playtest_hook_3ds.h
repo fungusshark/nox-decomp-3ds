@@ -42,9 +42,10 @@ extern "C" {
 #define NOX_PT_F_HP_ZERO        0x0080u /* hp==0 while player valid (death heuristic, UNVERIFIED) */
 #define NOX_PT_F_BOTS_OK        0x0100u /* server name contains "[bots-ok]" */
 #define NOX_PT_F_CMDS_ACTIVE    0x0200u /* commands are being accepted this frame */
-#define NOX_PT_F_OBJ_TRUNCATED  0x0400u /* more candidate objects than n_obj */
+#define NOX_PT_F_OBJ_TRUNCATED  0x0400u /* more candidate objects than n_obj (max_objects, visit budget, or max_dgram #48) */
 #define NOX_PT_F_ALLOWLISTED    0x0800u /* server name matches cfg mp_server_allow (or wildcard) */
 #define NOX_PT_F_WILDCARD       0x1000u /* cfg mp_server_allow=* : any MP server allowed (dev-only) */
+#define NOX_PT_F_TAIL_TRUNCATED 0x2000u /* v6 events/scores/obelisks trimmed to fit max_dgram (#48) */
 
 /* Command opcodes. */
 enum {

@@ -88,6 +88,7 @@ FLAGS = {
     0x0400: "obj_truncated",
     0x0800: "allowlisted",
     0x1000: "wildcard",
+    0x2000: "tail_truncated",  # #48: v6 events/scores/obelisks trimmed to fit max_dgram (no IP fragmentation)
 }
 
 OPS = {
@@ -731,6 +732,14 @@ def selftest():
     assert [e["seq"] for e in dd.feed(s6)] == [5, 6, 7, 8, 9, 10] and dd.feed(s6) == []
     later = dict(sess, events=[(10, 905, 12, 3, 42, 1, 0, 0, 0), (13, 950, 3, 0, 17, 0, 0, 0, 0)])
     assert [e["seq"] for e in dd.feed(decode_state(encode_state(session=later)))] == [13] and dd.lost == 2
+    # #48 budget-trimmed packet: fewer events / scores / objects, obj_truncated + tail_truncated,
+    # still decodes (counts match bytes); the dedup counts the skipped seqs as lost.
+    trimmed = dict(sess, events=[(20, 990, 1, 0, 17, 5, 0, 0, -5)], scores=[(42, 1, 0, 3, 1)], obelisks=[])
+    pt = encode_state(seq=11, flags=0x0226 | 0x0400 | 0x2000, net_id=42, session=trimmed)
+    assert len(pt) <= 1372
+    st_t = decode_state(pt)
+    assert {"obj_truncated", "tail_truncated"} <= set(st_t["flag_names"]) and st_t["mode"] == "in_world"
+    assert [e["seq"] for e in dd.feed(st_t)] == [20] and dd.lost == 2 + 6
     assert decode_cmd(encode_cmd("spellset", 4)) == {"op": 10, "ttl_ms": 0, "seq": 0, "a": 4, "b": 0}
     assert decode_cmd(encode_cmd("cfg", 1, 512)) == {"op": 11, "ttl_ms": 0, "seq": 0, "a": 1, "b": 512}
     assert decode_cmd(encode_cmd("cfg", 2, 1)) == {"op": 11, "ttl_ms": 0, "seq": 0, "a": 2, "b": 1}

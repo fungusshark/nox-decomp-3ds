@@ -24,6 +24,7 @@
 #include "playtest_aim.h"
 #include "playtest_missile.h"
 #include "playtest_events.h"
+#include "playtest_budget.h"
 
 #include <3ds.h>
 #include <SDL2/SDL.h>
@@ -152,6 +153,25 @@ extern void nox_ctrl_inject_key_scancode(int sdl_scancode, int down);
 #define PT_RETRY_MS           10000u
 #define PT_REPLY_LEASE_MS     3000u
 #define PT_MAX_ALLOW          8
+/* #48: every datagram the hook sends must fit in one IP packet. The O3DS
+ * socket sysmodule Data Aborted while fragmenting ~1.8-3.5 KB state packets.
+ * 1372 = MTU 1400 (3DS default) - 20 IPv4 - 8 UDP. cfg max_dgram= overrides
+ * it for a non-default console MTU (MTU - 28), clamped to [512, 1472].
+ * Size math (struct sizes from playtest_hook_3ds.h _Static_asserts):
+ *   always:  hdr 96 + names hdr 2 + ext hdr 2 + v5 hdr 4 + session 52 = 156,
+ *            + local name 18 + local ext 20                          = 194
+ *   per obj: obj 20 + ext 20 (+ name 18 if a player, + mis 12 if a missile)
+ *   tail:    events 20 each (<= 40), scores 12 (<= 32), obelisks 4 (<= 16)
+ *   untrimmed: 32 players 194 + 32*58 + 40*20 + 32*12 + 16*4 = 3298 B
+ *   (g_txbuf bound, also counting 16 missile entries: 3490 B); 3 fragments.
+ * pt_budget_plan (playtest_budget.h) trims to <= max_dgram; a packet still
+ * over budget is dropped, never sent. */
+#define PT_MAX_DGRAM          1372u
+#define PT_MAX_DGRAM_MIN      512u
+#define PT_MAX_DGRAM_MAX      1472u     /* Ethernet MTU 1500 - 28 */
+/* #48: publish at most 20 Hz regardless of FPS (cfg min_publish_ms=, 0 = off). */
+#define PT_MIN_PUBLISH_MS     50u
+#define PT_MIN_PUBLISH_MS_MAX 1000u
 
 /* Real 3DS soc:u CTRPollFD bitmasks (libctru <poll.h> misdefines POLLERR=0x08 / POLLNVAL=0x20). */
 #define PT_CTR_SOC_POLLRDNORM 0x01
@@ -167,6 +187,8 @@ typedef struct {
     uint16_t listen_port;
     uint32_t every;          /* publish every N calls (publish_every_n_frames) */
     uint32_t max_objects;
+    uint32_t max_dgram;      /* #48: datagram byte cap (max_dgram=) */
+    uint32_t min_publish_ms; /* #48: publish-rate floor (min_publish_ms=, 0 = off) */
     bool     enabled;
     bool     commands;
     bool     clip_viewport;
@@ -197,6 +219,11 @@ static uint32_t   g_reply_until_ms = 0u;
 static uint32_t   g_tick;
 static uint32_t   g_seq;
 static bool       g_send_err_logged;
+static uint32_t   g_next_pub_ms;      /* #48 publish-rate floor deadline */
+static uint32_t   g_pub_trimmed;      /* #48: packets trimmed / dropped for max_dgram */
+static uint32_t   g_pub_dropped;
+static bool       g_trim_logged;
+static bool       g_drop_logged;
 
 static bool       g_move_on;
 static uint8_t    g_move_orient;
@@ -288,6 +315,8 @@ static bool load_cfg(void)
     g_cfg.listen_port = PT_DEFAULT_LISTEN;
     g_cfg.every = 1;
     g_cfg.max_objects = NOX_PT_MAX_OBJECTS;
+    g_cfg.max_dgram = PT_MAX_DGRAM;
+    g_cfg.min_publish_ms = PT_MIN_PUBLISH_MS;
     g_cfg.enabled = true;
     g_cfg.commands = true;
     g_cfg.clip_viewport = true;
@@ -360,6 +389,14 @@ static bool load_cfg(void)
         } else if (!strcmp(k, "max_objects")) {
             long n = strtol(v, NULL, 10);
             if (n >= 0 && n <= (long)NOX_PT_MAX_OBJECTS) g_cfg.max_objects = (uint32_t)n;
+        } else if (!strcmp(k, "max_dgram")) {
+            long n = strtol(v, NULL, 10);
+            if (n < (long)PT_MAX_DGRAM_MIN) n = PT_MAX_DGRAM_MIN;
+            if (n > (long)PT_MAX_DGRAM_MAX) n = PT_MAX_DGRAM_MAX;
+            g_cfg.max_dgram = (uint32_t)n;
+        } else if (!strcmp(k, "min_publish_ms")) {
+            long n = strtol(v, NULL, 10);
+            if (n >= 0 && n <= (long)PT_MIN_PUBLISH_MS_MAX) g_cfg.min_publish_ms = (uint32_t)n;
         } else if (!strcmp(k, "commands")) {
             g_cfg.commands = cfg_bool(v);
         } else if (!strcmp(k, "clip_viewport")) {
@@ -458,11 +495,13 @@ static void pt_init(void)
 static void pt_log_active(void)
 {
     const uint8_t *ip = (const uint8_t *)&g_cfg.host_ip_be;
-    nox_3ds_net_log("[pt] playtest hook ACTIVE -> %u.%u.%u.%u:%u (reply=%s), cmd port %u, every %u, commands %s",
+    nox_3ds_net_log("[pt] playtest hook ACTIVE -> %u.%u.%u.%u:%u (reply=%s), cmd port %u, every %u, commands %s,"
+                    " max_dgram %u, min_publish_ms %u",
                     ip[0], ip[1], ip[2], ip[3], (unsigned)g_cfg.port,
                     g_cfg.reply_to_sender ? "on" : "off",
                     (unsigned)g_cfg.listen_port,
-                    (unsigned)g_cfg.every, g_cfg.commands ? "on" : "off");
+                    (unsigned)g_cfg.every, g_cfg.commands ? "on" : "off",
+                    (unsigned)g_cfg.max_dgram, (unsigned)g_cfg.min_publish_ms);
     g_pt_state = PT_ACTIVE;
 }
 
@@ -937,9 +976,36 @@ void nox_pt_note_msg(const unsigned char *p, int avail)
     }
 }
 
-/* v6 block: session, newest events, scoreboard, obelisks. Returns the end. */
+/* Scoreboard filter: with a closed MP gate, the local entry only. */
+static bool score_slot_ok(uint32_t off, uint32_t netcode, bool export_objects)
+{
+    return rd_u32(off + PI_ACTIVE) && (export_objects || rd_u32(off + PI_NETCODE) == netcode);
+}
+
+/* #48: entries append_v6 would write without a byte budget. */
+static void v6_avail(uint32_t netcode, bool export_objects, uint32_t *n_ev, uint32_t *n_sc, uint32_t *n_ob)
+{
+    ev_init_once();
+    uint32_t total = g_ev.next_seq - 1u; /* same window as pt_ev_newest */
+    *n_ev = total < NOX_PT_MAX_EV_PKT ? total : NOX_PT_MAX_EV_PKT;
+    uint32_t sc = 0;
+    for (uint32_t i = 0; i < PLAYERINFO_SLOTS && sc < NOX_PT_MAX_SCORES; ++i)
+        if (score_slot_ok(OFF_PLAYERINFO_TABLE + PLAYERINFO_STRIDE * i, netcode, export_objects))
+            ++sc;
+    *n_sc = sc;
+    uint32_t ob = 0;
+    if (export_objects)
+        for (uint32_t i = 0; i < PT_OBL_SLOTS && ob < NOX_PT_MAX_OBL; ++i)
+            if (g_obl[i].used)
+                ++ob;
+    *n_ob = ob;
+}
+
+/* v6 block: session, newest events, scoreboard, obelisks. Returns the end.
+ * max_ev / max_sc / max_ob: #48 byte-budget caps (pt_budget_plan). */
 static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects,
-                          const nox_3ds_perf_snapshot_t *perf)
+                          const nox_3ds_perf_snapshot_t *perf,
+                          uint32_t max_ev, uint32_t max_sc, uint32_t max_ob)
 {
     ev_init_once();
     nox_pt_session_t ss;
@@ -977,19 +1043,24 @@ static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects,
     uint8_t *o = ne + sizeof(ss);
 
     static pt_event_t evs[NOX_PT_MAX_EV_PKT];
-    uint32_t n_ev = pt_ev_newest(&g_ev, evs, NOX_PT_MAX_EV_PKT);
+    uint32_t n_ev = pt_ev_newest(&g_ev, evs, max_ev < NOX_PT_MAX_EV_PKT ? max_ev : NOX_PT_MAX_EV_PKT);
     memcpy(o, evs, n_ev * sizeof(pt_event_t));
     o += n_ev * sizeof(pt_event_t);
 
     /* Scoreboard: the client player table the rank screen (guirank.c,
-     * GAME2.c:25430-25850) reads. With a closed MP gate, the local entry only. */
+     * GAME2.c:25430-25850) reads. With a closed MP gate, the local entry only.
+     * #48: local entry first (pass 0), then the others in table order, so a
+     * budget-trimmed scoreboard keeps the local player. */
     uint32_t n_sc = 0;
-    for (uint32_t i = 0; i < PLAYERINFO_SLOTS && n_sc < NOX_PT_MAX_SCORES; ++i) {
+    if (max_sc > NOX_PT_MAX_SCORES)
+        max_sc = NOX_PT_MAX_SCORES;
+    for (uint32_t k = 0; k < 2u * PLAYERINFO_SLOTS && n_sc < max_sc; ++k) {
+        uint32_t pass = k / PLAYERINFO_SLOTS, i = k % PLAYERINFO_SLOTS;
         uint32_t off = OFF_PLAYERINFO_TABLE + PLAYERINFO_STRIDE * i;
-        if (!rd_u32(off + PI_ACTIVE))
+        if (!score_slot_ok(off, netcode, export_objects))
             continue;
         uint32_t nc = rd_u32(off + PI_NETCODE);
-        if (!export_objects && nc != netcode)
+        if ((pass == 0u) != (nc == netcode))
             continue;
         nox_pt_score_t sc;
         sc.net_id = (uint16_t)nc;
@@ -1003,7 +1074,7 @@ static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects,
     }
     uint32_t n_ob = 0;
     if (export_objects) {
-        for (uint32_t i = 0; i < PT_OBL_SLOTS && n_ob < NOX_PT_MAX_OBL; ++i) {
+        for (uint32_t i = 0; i < PT_OBL_SLOTS && n_ob < NOX_PT_MAX_OBL && n_ob < max_ob; ++i) {
             if (!g_obl[i].used)
                 continue;
             nox_pt_obl_t ob = { g_obl[i].net, g_obl[i].charge, 0 };
@@ -1060,6 +1131,8 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
     }
 
     uint32_t n_obj = 0;
+    pt_budget_t bud;
+    memset(&bud, 0, sizeof(bud));
     if (flags & NOX_PT_F_MAP_LOADED) {
         if (self_d) {
             h.hp = clamp_u16(rd_s32(OFF_HP_CUR));
@@ -1103,6 +1176,61 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
         n_obj = export_objects ? collect_objects(self_d, v, g_cfg.max_objects, clip, false, &trunc) : 0;
         if (trunc)
             flags |= NOX_PT_F_OBJ_TRUNCATED;
+        bud.n_obj = n_obj;
+    }
+
+    /* #48 byte budget: plan counts before writing anything so every section
+     * count matches the bytes written and the datagram never fragments.
+     * Costs are upper bounds (a player whose name lookup fails writes less). */
+    {
+        static uint16_t obj_cost[NOX_PT_MAX_OBJECTS];
+        uint32_t n_mis_est = 0;
+        for (uint32_t i = 0; i < n_obj; ++i) {
+            uint32_t d = g_cand[i].ptr;
+            uint32_t cls = dr_u32(d, DR_CLASS);
+            uint32_t c = sizeof(nox_pt_obj_t) + sizeof(nox_pt_ext_t);
+            if ((cls & 4u) && dr_u32(d, DR_NETCODE) != netcode)
+                c += sizeof(nox_pt_name_t);
+            if ((cls & 1u) && n_mis_est < NOX_PT_MAX_MIS) {
+                c += sizeof(nox_pt_mis_t);
+                ++n_mis_est;
+            }
+            obj_cost[i] = (uint16_t)c;
+        }
+        uint32_t base = sizeof(nox_pt_state_hdr_t) + 2u + 2u + 4u + sizeof(nox_pt_session_t);
+        if (netcode)
+            base += sizeof(nox_pt_name_t);
+        if ((flags & NOX_PT_F_MAP_LOADED) && self_d)
+            base += sizeof(nox_pt_ext_t);
+        v6_avail(netcode, export_objects, &bud.n_ev, &bud.n_sc, &bud.n_ob);
+        if (!pt_budget_plan(g_cfg.max_dgram, base, obj_cost, sizeof(pt_event_t),
+                            sizeof(nox_pt_score_t), sizeof(nox_pt_obl_t), &bud)) {
+            ++g_pub_dropped;
+            if (!g_drop_logged) {
+                g_drop_logged = true;
+                nox_3ds_net_log("[pt] state packet %u B > max_dgram %u even fully trimmed; dropped (logged once)",
+                                (unsigned)bud.bytes, (unsigned)g_cfg.max_dgram);
+            }
+            return;
+        }
+        if (bud.obj_trimmed || bud.tail_trimmed) {
+            ++g_pub_trimmed;
+            if (!g_trim_logged) {
+                g_trim_logged = true;
+                nox_3ds_net_log("[pt] state packet trimmed to max_dgram %u: obj %u/%u, ev %u, sc %u, obl %u"
+                                " (first time; logged once)", (unsigned)g_cfg.max_dgram,
+                                (unsigned)bud.n_obj, (unsigned)n_obj, (unsigned)bud.n_ev,
+                                (unsigned)bud.n_sc, (unsigned)bud.n_ob);
+            }
+        }
+        if (bud.obj_trimmed)
+            flags |= NOX_PT_F_OBJ_TRUNCATED;
+        if (bud.tail_trimmed)
+            flags |= NOX_PT_F_TAIL_TRUNCATED;
+        n_obj = bud.n_obj;
+    }
+
+    if (flags & NOX_PT_F_MAP_LOADED) {
         uint8_t *o = g_txbuf + sizeof(h);
         for (uint32_t i = 0; i < n_obj; ++i, o += sizeof(nox_pt_obj_t)) {
             uint32_t d = g_cand[i].ptr;
@@ -1209,7 +1337,7 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
     vb[2] = n_mis;
     vb[3] = (uint8_t)sizeof(nox_pt_mis_t);
 
-    ne = append_v6(ne, netcode, export_objects, &perf);
+    ne = append_v6(ne, netcode, export_objects, &perf, bud.n_ev, bud.n_sc, bud.n_ob);
 
     struct sockaddr_in to;
     if (g_cfg.reply_to_sender && g_have_reply_addr) {
@@ -1223,6 +1351,16 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
         return; /* Passive reply-to-sender mode: wait until a peer pokes listen_port */
     }
     size_t len = (size_t)(ne - g_txbuf);
+    if (len > g_cfg.max_dgram) {
+        /* Unreachable if the plan's costs are upper bounds; never fragment. */
+        ++g_pub_dropped;
+        if (!g_drop_logged) {
+            g_drop_logged = true;
+            nox_3ds_net_log("[pt] state packet %u B > max_dgram %u; dropped (logged once)",
+                            (unsigned)len, (unsigned)g_cfg.max_dgram);
+        }
+        return;
+    }
 
     /* Guard sendto() with hardware CTR_SOC_POLL* masks: on real 3DS soc:u, socuipc_cmda
      * can block inside svcSendSyncRequest even with O_NONBLOCK when the send queue is
@@ -1538,7 +1676,8 @@ void nox_pt_frame(void)
         g_have_reply_addr = false;
         if (g_cfg.host_ip_be == 0)
             drop_overrides();
-        nox_3ds_net_log("[pt] reply_to_sender lease expired");
+        nox_3ds_net_log("[pt] reply_to_sender lease expired (max_dgram %u: %u packets trimmed, %u dropped)",
+                        (unsigned)g_cfg.max_dgram, (unsigned)g_pub_trimmed, (unsigned)g_pub_dropped);
     }
 
     uint16_t flags = 0;
@@ -1614,7 +1753,17 @@ void nox_pt_frame(void)
         pt_mtrk_reset(g_mtrk, PT_MTRK_SLOTS);
         return;
     }
-    if ((g_tick % g_cfg.every) == 0) {
+    /* #48 publish-rate floor: at most one publish per min_publish_ms on
+     * average (deadline advances by min_publish_ms per publish, so jittery
+     * frames at exactly the cap rate are not halved; after a stall it
+     * restarts from now + min/2, so the shortest gap is min/2). */
+    bool rate_ok = g_cfg.min_publish_ms == 0u || (int32_t)(now_ms - g_next_pub_ms) >= 0;
+    if ((g_tick % g_cfg.every) == 0 && rate_ok) {
+        if (g_cfg.min_publish_ms) {
+            uint32_t next = g_next_pub_ms + g_cfg.min_publish_ms;
+            uint32_t floor_ms = now_ms + g_cfg.min_publish_ms / 2u;
+            g_next_pub_ms = (int32_t)(floor_ms - next) > 0 ? floor_ms : next;
+        }
         /* MP without opt-in: header + local player only. In MP the viewport
          * and visibility clip is forced on regardless of cfg. */
         publish_state(flags, netcode, self_d, &v, export_objects, clip);
