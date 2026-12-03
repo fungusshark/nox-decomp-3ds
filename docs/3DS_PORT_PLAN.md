@@ -418,6 +418,8 @@ static inline void     nox_write_f32(void *p, float v)    { __builtin_memcpy(p, 
   ├── music/          (*.wav — IMA ADPCM)
   ├── dialog/         (*.wav — MP3-in-WAV 0x55 or PCM16)
   ├── maps/           (campaign .map directories)
+  ├── perf.flag       (optional: enables perf.log in release builds; always on with NOX_PLAYTEST_HOOK)
+  ├── perf.log        (perf samples every 3 s, written every 15 s when enabled)
   └── save/           (created automatically at runtime)
   ```
 
