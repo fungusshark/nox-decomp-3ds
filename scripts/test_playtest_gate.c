@@ -1,4 +1,5 @@
-/* Host unit test for port/3ds/playtest_gate.h + playtest_aim.h + playtest_missile.h + playtest_events.h (issue #36).
+/* Host unit test for port/3ds/playtest_gate.h + playtest_aim.h + playtest_missile.h + playtest_events.h (issue #36)
+ * + playtest_budget.h (issue #48).
  *   cc -std=c99 -Wall -Wextra -Iport/3ds scripts/test_playtest_gate.c -o /tmp/t && /tmp/t
  * Also run by: python3 -I scripts/playtest_hook_client.py --selftest */
 #include <stdio.h>
@@ -7,6 +8,7 @@
 #include "playtest_aim.h"
 #include "playtest_missile.h"
 #include "playtest_events.h"
+#include "playtest_budget.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
@@ -331,6 +333,54 @@ int main(void)
         memset(ob, 0, sizeof(ob));
         pt_obl_note(ob, 9, 10); pt_obl_note(ob, 9, 80); pt_obl_note(ob, 11, 0);
         CHECK(ob[0].used && ob[0].net == 9 && ob[0].charge == 80 && ob[1].net == 11);
+    }
+
+    /* #48 datagram budget: wire sizes hdr 96, name 18, ext 20, obj 20, mis 12,
+     * session 52, event 20, score 12, obelisk 4. */
+    {
+        const uint32_t base = 96 + 2 + 2 + 4 + 52 + 18 + 20; /* 194 */
+        uint16_t cost[32];
+        pt_budget_t b;
+        /* Realistic worst case: 32 player objects (obj+ext+name = 58 B each), 40 ev, 32 sc,
+         * 16 obl = 3298 B untrimmed (g_txbuf bound 3490 also counts 16 missile entries). */
+        uint32_t full = base;
+        for (int i = 0; i < 32; ++i) { cost[i] = (uint16_t)(20 + 20 + 18); full += cost[i]; }
+        full += 40 * 20 + 32 * 12 + 16 * 4;
+        CHECK(full == 3298);
+        b = (pt_budget_t){ .n_obj = 32, .n_ev = 40, .n_sc = 32, .n_ob = 16 };
+        CHECK(pt_budget_plan(1372, base, cost, 20, 12, 4, &b));
+        CHECK(b.bytes <= 1372 && b.obj_trimmed && b.tail_trimmed);
+        /* reserves kept, objects trimmed from the end (nearest kept) */
+        CHECK(b.n_ev == PT_BUDGET_EV_RESERVE && b.n_sc == PT_BUDGET_SC_RESERVE && b.n_ob == PT_BUDGET_OBL_RESERVE);
+        {
+            uint32_t sum = base + b.n_ev * 20 + b.n_sc * 12 + b.n_ob * 4;
+            for (uint32_t i = 0; i < b.n_obj; ++i) sum += cost[i];
+            CHECK(sum == b.bytes);
+            CHECK(sum + cost[b.n_obj] > 1372); /* the next object would not fit */
+        }
+        /* Fits untouched: no flags, counts unchanged. */
+        b = (pt_budget_t){ .n_obj = 3, .n_ev = 40, .n_sc = 2, .n_ob = 1 };
+        CHECK(pt_budget_plan(1372, base, cost, 20, 12, 4, &b));
+        CHECK(b.n_obj == 3 && b.n_ev == 40 && b.n_sc == 2 && b.n_ob == 1 && !b.obj_trimmed && !b.tail_trimmed);
+        CHECK(b.bytes == base + cost[0] + cost[1] + cost[2] + 40 * 20 + 2 * 12 + 4);
+        /* Events trimmed first (newest kept by the caller); objects untouched. */
+        b = (pt_budget_t){ .n_obj = 10, .n_ev = 40, .n_sc = 4, .n_ob = 4 };
+        CHECK(pt_budget_plan(1372, base, cost, 20, 12, 4, &b));
+        CHECK(b.n_obj == 10 && !b.obj_trimmed && b.tail_trimmed && b.n_ev < 40 && b.n_ev >= PT_BUDGET_EV_RESERVE);
+        CHECK(b.bytes <= 1372 && b.bytes + 20 > 1372); /* one more event would not fit */
+        /* Small budget: objects gone, then reserves trimmed too. */
+        b = (pt_budget_t){ .n_obj = 32, .n_ev = 40, .n_sc = 32, .n_ob = 16 };
+        CHECK(pt_budget_plan(300, base, cost, 20, 12, 4, &b));
+        CHECK(b.n_obj == 0 && b.bytes <= 300 && b.n_ev < PT_BUDGET_EV_RESERVE);
+        /* Base alone over budget: refuse (caller drops the packet). */
+        b = (pt_budget_t){ .n_obj = 0, .n_ev = 0, .n_sc = 0, .n_ob = 0 };
+        CHECK(!pt_budget_plan(100, base, cost, 20, 12, 4, &b));
+        /* Every budget 194..3600: never over, counts within the inputs. */
+        for (uint32_t bud = base; bud <= 3600; ++bud) {
+            b = (pt_budget_t){ .n_obj = 32, .n_ev = 40, .n_sc = 32, .n_ob = 16 };
+            CHECK(pt_budget_plan(bud, base, cost, 20, 12, 4, &b));
+            CHECK(b.bytes <= bud && b.n_obj <= 32 && b.n_ev <= 40 && b.n_sc <= 32 && b.n_ob <= 16);
+        }
     }
 
     if (fails) {

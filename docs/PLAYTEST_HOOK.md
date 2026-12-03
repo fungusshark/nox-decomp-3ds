@@ -40,6 +40,8 @@ port=47800          # host UDP port for state (default 47800)
 listen_port=47801   # 3DS UDP port for commands (default 47801)
 publish_every_n_frames=1  # publish every N event pumps (1..60, default 1; alias: every=)
 max_objects=32      # 0..32 (default 32)
+max_dgram=1372      # #48: max state datagram bytes = console MTU - 28 (default 1372 for MTU 1400; clamped 512..1472)
+min_publish_ms=50   # #48: publish at most every N ms on average (default 50 = 20 Hz; 0 = off; clamped 0..1000; non-numeric values keep the default)
 commands=1          # 0 = state-only (default 1)
 clip_viewport=1     # only objects inside the camera rect (default 1)
 accept_any_src=0    # 1 = accept commands from any IP, not only host= (default 0)
@@ -108,7 +110,19 @@ hook-only, the NPC `Dialog.wnd` at `byte_5D4594[1123524]` is absent or hidden
 It is set in the menu shell and in Solo too, so it is **not** an MP signal. The
 MP gate uses only `is_mp`), `0x20` player_valid (local drawable found; required for
 `cmds_active`), `0x40` observer (playerInfo+3680 bit0), `0x80` hp_zero, `0x100`
-bots_ok, `0x200` cmds_active, `0x400` obj_truncated.
+bots_ok, `0x200` cmds_active, `0x400` obj_truncated, `0x2000` tail_truncated.
+
+**Datagram cap (#48).** Every state packet fits in one IP packet
+(`max_dgram`, default 1372 = MTU 1400 - 20 IP - 8 UDP): the Old 3DS `socket`
+sysmodule Data Aborted while IP-fragmenting 1.8-3.5 KB state packets. When a
+packet would be larger, `pt_budget_plan` (`port/3ds/playtest_budget.h`) trims,
+in order: v6 events (newest kept) down to 8, obelisks and scores down to 4
+(the local score entry is written first, so it is kept), then objects from
+the end of the priority list (the nearest are kept, `0x400 obj_truncated`),
+then the remaining events/obelisks/scores. `0x2000 tail_truncated` marks a
+trimmed v6 tail; `EventDedup.lost` counts events no packet carried. A packet
+that still does not fit is dropped (logged once). Untrimmed worst case:
+3298 B (32 player objects, 40 events, 32 scores, 16 obelisks).
 
 Object (20 B): `u16 net_id (+128), u16 type_id (+108), u32 class_flags (+112),
 i32 x (+12), i32 y (+16), u8 facing (+297), u8 hp_pct, u8 class_id, u8 hp_flags`.
