@@ -14,6 +14,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+#include "perf_3ds.h"
+
 struct stat;
 
 #ifdef __cplusplus
@@ -131,6 +133,15 @@ void     nox_3ds_set_textured_floors(bool enabled);
 bool     nox_3ds_get_textured_floors(void);
 void     nox_3ds_perf_note_subphases(uint64_t sim_ticks, uint64_t drw_ticks,
                                      uint64_t cnv_ticks, uint64_t bot_ticks);
+/* Issue #49 split timers (phase ids: nox_3ds_drw_phase_t in perf_3ds.h) */
+void     nox_3ds_perf_drw_add(unsigned phase, uint64_t ticks);
+void     nox_3ds_perf_note_audio(uint64_t total_ticks, uint64_t pump_ticks);
+/* Lap helpers: NOX_3DS_DRW_LAP charges the time since the previous lap to `ph`;
+ * NOX_3DS_DRW_SKIP restarts the lap without charging (time falls into DRW_OTH). */
+#define NOX_3DS_DRW_LAP_BEGIN(var) uint64_t var = nox_3ds_get_perf_counter()
+#define NOX_3DS_DRW_LAP(var, ph) do { uint64_t nox3ds_lap_now_ = nox_3ds_get_perf_counter(); \
+        nox_3ds_perf_drw_add((unsigned)(ph), nox3ds_lap_now_ - (var)); (var) = nox3ds_lap_now_; } while (0)
+#define NOX_3DS_DRW_SKIP(var) do { (var) = nox_3ds_get_perf_counter(); } while (0)
 void     nox_3ds_apply_o3ds_fast_gfx(void);
 bool     nox_3ds_migrate_o3ds_fast_gfx_once(void);
 

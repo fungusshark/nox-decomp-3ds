@@ -41,6 +41,13 @@ typedef struct {
     float drw_ms;
     float cnv_ms;
     float bot_ms;
+    /* Issue #49 split timers */
+    float drw_sub_ms[NOX_3DS_DRW_COUNT];
+    float cnv_eng_ms;
+    float cnv_prep_ms;
+    float cnv_gx_ms;
+    float aud_ms;
+    float aud_pump_ms;
 } perf_frame_sample_t;
 
 static perf_frame_sample_t s_perf_ring[PERF_RING_LEN];
@@ -51,6 +58,9 @@ static u64                 s_pending_sim_ticks = 0;
 static u64                 s_pending_drw_ticks = 0;
 static u64                 s_pending_cnv_ticks = 0;
 static u64                 s_pending_bot_ticks = 0;
+static u64                 s_pending_drw_sub_ticks[NOX_3DS_DRW_COUNT];
+static u64                 s_pending_aud_ticks = 0;
+static u64                 s_pending_aud_pump_ticks = 0;
 static uint32_t            s_perf_window_ms = 0;
 static u32                 s_last_vb0 = 0;
 static bool                s_have_last_vb0 = false;
@@ -312,6 +322,26 @@ static void perf_reset_pending_subphases(void)
     s_pending_drw_ticks = 0;
     s_pending_cnv_ticks = 0;
     s_pending_bot_ticks = 0;
+    memset(s_pending_drw_sub_ticks, 0, sizeof(s_pending_drw_sub_ticks));
+    s_pending_aud_ticks = 0;
+    s_pending_aud_pump_ticks = 0;
+}
+
+void nox_3ds_perf_drw_add(unsigned phase, uint64_t ticks)
+{
+    if (phase < (unsigned)NOX_3DS_DRW_OTH)
+        s_pending_drw_sub_ticks[phase] += ticks;
+}
+
+void nox_3ds_perf_note_audio(uint64_t total_ticks, uint64_t pump_ticks)
+{
+    s_pending_aud_ticks += total_ticks;
+    s_pending_aud_pump_ticks += pump_ticks;
+}
+
+static float perf_ticks_to_ms(u64 ticks)
+{
+    return (float)((double)ticks / CPU_TICKS_PER_MSEC);
 }
 
 void nox_3ds_perf_note_subphases(uint64_t sim_ticks, uint64_t drw_ticks,
@@ -350,6 +380,21 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
         slot->cnv_ms  = (float)((double)cnv_ticks / CPU_TICKS_PER_MSEC);
         slot->bot_ms  = (float)((double)bot_ticks / CPU_TICKS_PER_MSEC);
 
+        /* Issue #49: Drw sub-phases; OTH = Drw - sum(measured) so the parts add up to Drw. */
+        u64 drw_sub_sum = 0;
+        for (unsigned p = 0; p < (unsigned)NOX_3DS_DRW_OTH; ++p) {
+            drw_sub_sum += s_pending_drw_sub_ticks[p];
+            slot->drw_sub_ms[p] = perf_ticks_to_ms(s_pending_drw_sub_ticks[p]);
+        }
+        slot->drw_sub_ms[NOX_3DS_DRW_OTH] = perf_ticks_to_ms(
+            (s_pending_drw_ticks > drw_sub_sum) ? (s_pending_drw_ticks - drw_sub_sum) : 0);
+        /* Cnv = engine present (GAME1 sub_4AD170 window) + top prep + top GX transfer wait */
+        slot->cnv_eng_ms  = perf_ticks_to_ms(s_pending_cnv_ticks);
+        slot->cnv_prep_ms = perf_ticks_to_ms(top_prep_ticks);
+        slot->cnv_gx_ms   = perf_ticks_to_ms(top_gx_ticks);
+        slot->aud_ms      = perf_ticks_to_ms(s_pending_aud_ticks);
+        slot->aud_pump_ms = perf_ticks_to_ms(s_pending_aud_pump_ticks);
+
         s_perf_ring_head = (s_perf_ring_head + 1u) % PERF_RING_LEN;
         if (s_perf_ring_count < PERF_RING_LEN)
             ++s_perf_ring_count;
@@ -363,6 +408,10 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
     if (elapsed >= 500u && s_perf_ring_count > 0) {
         float sum_wall = 0.0f, sum_cpu = 0.0f, sum_gpu = 0.0f;
         float sum_sim = 0.0f, sum_drw = 0.0f, sum_cnv = 0.0f, sum_bot = 0.0f;
+        float sum_drw_sub[NOX_3DS_DRW_COUNT];
+        float sum_cnv_eng = 0.0f, sum_cnv_prep = 0.0f, sum_cnv_gx = 0.0f;
+        float sum_aud = 0.0f, sum_aud_pump = 0.0f;
+        memset(sum_drw_sub, 0, sizeof(sum_drw_sub));
         for (uint32_t i = 0; i < s_perf_ring_count; ++i) {
             sum_wall += s_perf_ring[i].wall_ms;
             sum_cpu  += s_perf_ring[i].cpu_ms;
@@ -371,6 +420,13 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
             sum_drw  += s_perf_ring[i].drw_ms;
             sum_cnv  += s_perf_ring[i].cnv_ms;
             sum_bot  += s_perf_ring[i].bot_ms;
+            for (unsigned p = 0; p < (unsigned)NOX_3DS_DRW_COUNT; ++p)
+                sum_drw_sub[p] += s_perf_ring[i].drw_sub_ms[p];
+            sum_cnv_eng  += s_perf_ring[i].cnv_eng_ms;
+            sum_cnv_prep += s_perf_ring[i].cnv_prep_ms;
+            sum_cnv_gx   += s_perf_ring[i].cnv_gx_ms;
+            sum_aud      += s_perf_ring[i].aud_ms;
+            sum_aud_pump += s_perf_ring[i].aud_pump_ms;
         }
         float inv_n = 1.0f / (float)s_perf_ring_count;
         float avg_wall = sum_wall * inv_n;
@@ -380,6 +436,7 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
         nox_3ds_get_top_viewport(NULL, NULL, NULL, NULL, &vp_w, NULL);
 
         nox_3ds_perf_snapshot_t snap;
+        memset(&snap, 0, sizeof(snap));
         snap.valid      = true;
         snap.fps_x10    = ms_to_x10_u16(fps);
         snap.cpu_ms_x10 = ms_to_x10_u16(sum_cpu * inv_n);
@@ -390,6 +447,13 @@ static void perf_record_completed_frame(u64 pre_vblank_tick, u64 sleep_ticks,
         snap.bot_ms_x10 = ms_to_x10_u16(sum_bot * inv_n);
         snap.vp_w       = (uint16_t)vp_w;
         snap.tex_floors = nox_3ds_get_textured_floors() ? 1u : 0u;
+        for (unsigned p = 0; p < (unsigned)NOX_3DS_DRW_COUNT; ++p)
+            snap.drw_sub_ms_x10[p] = ms_to_x10_u16(sum_drw_sub[p] * inv_n);
+        snap.cnv_eng_ms_x10  = ms_to_x10_u16(sum_cnv_eng * inv_n);
+        snap.cnv_prep_ms_x10 = ms_to_x10_u16(sum_cnv_prep * inv_n);
+        snap.cnv_gx_ms_x10   = ms_to_x10_u16(sum_cnv_gx * inv_n);
+        snap.aud_ms_x10      = ms_to_x10_u16(sum_aud * inv_n);
+        snap.aud_pump_ms_x10 = ms_to_x10_u16(sum_aud_pump * inv_n);
 
         nox_3ds_perf_hud_update(&snap);
         nox_3ds_perf_log_sample(&snap);

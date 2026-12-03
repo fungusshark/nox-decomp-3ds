@@ -31572,6 +31572,10 @@ int4 *__cdecl sub_475810(int *a1)
   int v39; // [esp+28h] [ebp+4h]
   int v40; // [esp+28h] [ebp+4h]
   int v41; // [esp+28h] [ebp+4h]
+#ifdef __3DS__
+  /* Issue #49: Drw sub-phase laps (a handful of svcGetSystemTick() reads per frame). */
+  NOX_3DS_DRW_LAP_BEGIN(t3ds_lap);
+#endif
 
   if ( !*(_DWORD *)&byte_5D4594[1096448] )
     *(_DWORD *)&byte_5D4594[1096448] = sub_44CFC0((CHAR *)&byte_587000[151196]);
@@ -31625,7 +31629,13 @@ int4 *__cdecl sub_475810(int *a1)
   v36 = v1[4] / 23;
   *(_DWORD *)&byte_5D4594[1096516] = 0;
   v7 = v6 / 23;
+#ifdef __3DS__
+  NOX_3DS_DRW_SKIP(t3ds_lap);
+  sub_496150(v1); /* visibility / line-of-sight polygon */
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_VIS);
+#else
   sub_496150(v1);
+#endif
   v8 = 0;
   if ( !sub_40A5C0(2048) && !sub_413830()
     || sub_40A5C0(2048) && !sub_413840()
@@ -31652,7 +31662,14 @@ int4 *__cdecl sub_475810(int *a1)
     *(_DWORD *)&byte_5D4594[3799524] = 1;
     return result;
   }
+#ifdef __3DS__
+  NOX_3DS_DRW_SKIP(t3ds_lap);
+  /* light map build: sub_468F80 (16-bit) / sub_484E60 (8-bit), see sub_430CC0 / sub_430D60 */
   (*(void (__cdecl **)(_DWORD))&byte_5D4594[3807132])(v1);
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_LIT);
+#else
+  (*(void (__cdecl **)(_DWORD))&byte_5D4594[3807132])(v1);
+#endif
   v10 = 1;
   if ( *(_DWORD *)&byte_5D4594[2650636] & 0x100000
     || (v38.field_0 = (double)v1[6], v38.field_4 = (double)v1[7], v11 = sub_411160(&v38), v11 == 255)
@@ -31660,18 +31677,38 @@ int4 *__cdecl sub_475810(int *a1)
   {
     v10 = 0;
   }
+#ifdef __3DS__
+  NOX_3DS_DRW_SKIP(t3ds_lap);
+#endif
   sub_4765F0((int)v1);
   sub_4754F0(v1);
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_OBJ); /* sub_4754F0: gather drawables in view */
+#endif
   if ( v10 )
   {
     sub_481C20(v1);
+#ifdef __3DS__
+    /* floors: per-tile callbacks [154940] sub_4815E0 (tex) / sub_481770 (flat),
+     * edge callback [154944] sub_481900 (tex) / nullsub_8 (flat) */
+    NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_FLR);
+#endif
     sub_4C5500(v1);
+#ifdef __3DS__
+    NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_OCC); /* unseen-area span fill */
+#endif
   }
   else
   {
     sub_440900();
+#ifdef __3DS__
+    NOX_3DS_DRW_SKIP(t3ds_lap);
+#endif
   }
   sub_475F10(v1);
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_OBJ); /* sub_475F10: floor-level objects drawn before walls */
+#endif
   v13 = (int)v1[9] / 23 + 4;
   v14 = v13 + v7;
   if ( v7 <= v13 + v7 )
@@ -31709,6 +31746,9 @@ int4 *__cdecl sub_475810(int *a1)
     sub_473C10(v1, v20);
     j = *(_DWORD *)&byte_5D4594[1096500] == 0;
   }
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_WAL); /* wall gather (sub_410580) + back walls (sub_473C10) */
+#endif
   sub_475FE0(v1);
   sub_4773C0(v1);
   qsort(*(void **)&byte_5D4594[1096464], *(size_t *)&byte_5D4594[1096468], 4u, sub_476160);
@@ -31804,8 +31844,16 @@ LABEL_71:
       v41 = 0x7FFFFFFF;
     }
   }
+#ifdef __3DS__
+  /* sub_475FE0 + sub_4773C0 + qsort x2 + depth-sorted objects/units/sprites (sub_4746C0,
+   * [obj+300] draw callback, sub_474E60, sub_495BB0, sub_49A6A0) with sorted walls interleaved */
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_OBJ);
+#endif
   sub_4AFD40();
   sub_4C5060(v1);
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_FX); /* client effect list + ray/line effects */
+#endif
   v30 = *(unsigned __int8 ***)&byte_5D4594[1096504];
   v31 = *(_DWORD *)&byte_5D4594[1096508];
   if ( *(_DWORD *)&byte_587000[80812] )
@@ -31840,7 +31888,13 @@ LABEL_71:
       while ( !j );
     }
   }
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_WAL); /* front walls (DrawFrontWalls, 80812) */
   sub_44D9F0(0);
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_FX); /* screen fade effect slots */
+#else
+  sub_44D9F0(0);
+#endif
   if ( byte_5D4594[2650636] & 8 )
     sub_476270(v1);
   sub_45AB40();

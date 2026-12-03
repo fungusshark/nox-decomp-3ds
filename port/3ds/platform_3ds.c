@@ -467,7 +467,7 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
     if (s_perf_last_flush_ms == 0)
         s_perf_last_flush_ms = now_ms;
 
-    char line[160];
+    char line[384];
     int n = snprintf(line, sizeof(line),
                      "[%ums] fps=%u.%u cpu=%u.%ums gpu=%u.%ums sim=%u.%ums drw=%u.%ums cnv=%u.%ums bot=%u.%ums vp=%u tex=%u\n",
                      (unsigned)now_ms,
@@ -483,6 +483,39 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
         return;
     if ((size_t)n >= sizeof(line))
         n = (int)(sizeof(line) - 1u);
+
+    /* Issue #49: append split-timer key=value pairs after the legacy fields (legacy order
+     * unchanged so existing parsers keep working). d_* sum to drw; c_* sum to cnv. */
+    if (n > 0 && line[n - 1] == '\n')
+        --n;
+    {
+        static const char *const k_drw_keys[NOX_3DS_DRW_COUNT] = {
+            "d_cli", "d_vis", "d_lit", "d_flr", "d_occ",
+            "d_wal", "d_obj", "d_fx", "d_ovl", "d_oth"
+        };
+        for (unsigned p = 0; p < (unsigned)NOX_3DS_DRW_COUNT && (size_t)n < sizeof(line); ++p) {
+            int m = snprintf(line + n, sizeof(line) - (size_t)n, " %s=%u.%ums", k_drw_keys[p],
+                             (unsigned)(snap->drw_sub_ms_x10[p] / 10u),
+                             (unsigned)(snap->drw_sub_ms_x10[p] % 10u));
+            if (m > 0)
+                n += m;
+        }
+        if ((size_t)n < sizeof(line)) {
+            int m = snprintf(line + n, sizeof(line) - (size_t)n,
+                             " c_eng=%u.%ums c_prep=%u.%ums c_gx=%u.%ums aud=%u.%ums a_pump=%u.%ums\n",
+                             (unsigned)(snap->cnv_eng_ms_x10 / 10u), (unsigned)(snap->cnv_eng_ms_x10 % 10u),
+                             (unsigned)(snap->cnv_prep_ms_x10 / 10u), (unsigned)(snap->cnv_prep_ms_x10 % 10u),
+                             (unsigned)(snap->cnv_gx_ms_x10 / 10u), (unsigned)(snap->cnv_gx_ms_x10 % 10u),
+                             (unsigned)(snap->aud_ms_x10 / 10u), (unsigned)(snap->aud_ms_x10 % 10u),
+                             (unsigned)(snap->aud_pump_ms_x10 / 10u), (unsigned)(snap->aud_pump_ms_x10 % 10u));
+            if (m > 0)
+                n += m;
+        }
+        if ((size_t)n >= sizeof(line)) {
+            n = (int)(sizeof(line) - 1u);
+            line[n - 1] = '\n';
+        }
+    }
 
     if (s_perf_log_len + (size_t)n >= sizeof(s_perf_log_buf)) {
         nox_3ds_perf_log_flush();
