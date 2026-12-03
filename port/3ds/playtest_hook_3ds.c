@@ -1022,6 +1022,18 @@ static uint8_t *append_v6(uint8_t *ne, uint32_t netcode, bool export_objects,
     return o;
 }
 
+static void drop_overrides(void);
+
+static void clear_passive_reply_peer(void)
+{
+    if (g_cfg.reply_to_sender && g_cfg.host_ip_be == 0 && g_have_reply_addr) {
+        g_have_reply_addr = false;
+        g_reply_until_ms = 0u;
+        drop_overrides();
+        nox_3ds_net_log("[pt] reply_to_sender peer cleared on ICMP/POLLERR");
+    }
+}
+
 static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, const pt_view_t *v,
                           bool export_objects, bool clip)
 {
@@ -1232,14 +1244,23 @@ static void publish_state(uint16_t flags_in, uint32_t netcode, uint32_t self_d, 
             if (poll(&pfd, 1, 0) <= 0 || !(pfd.revents & PT_CTR_SOC_POLLERR))
                 break;
         }
+        clear_passive_reply_peer();
         return;
     }
     if (!(pfd.revents & PT_CTR_SOC_POLLWRNORM))
         return;
 
-    if (sendto(g_sock, g_txbuf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0 && !g_send_err_logged) {
-        g_send_err_logged = true;
-        nox_3ds_net_log("[pt] sendto failed errno=%d (logged once)", errno);
+    ssize_t sn = sendto(g_sock, g_txbuf, len, 0, (struct sockaddr *)&to, sizeof(to));
+    if (sn < 0) {
+        int se = (errno > 0) ? errno : -errno;
+        if (se == 0 && sn < -1)
+            se = -(int)sn;
+        if (se == ECONNREFUSED || se == ECONNRESET)
+            clear_passive_reply_peer();
+        if (!g_send_err_logged) {
+            g_send_err_logged = true;
+            nox_3ds_net_log("[pt] sendto failed errno=%d (logged once)", errno);
+        }
     }
 }
 
@@ -1405,8 +1426,12 @@ static void drain_cmds(bool accept, uint32_t now_ms)
             int e = (errno > 0) ? errno : -errno;
             if (e == 0 && n < -1)
                 e = -(int)n;
-            if (e == ECONNRESET || e == ECONNREFUSED || e == EHOSTUNREACH || e == ENETUNREACH)
-                continue; /* Drain transient ICMP Port/Host Unreachable errors */
+            if (e == ECONNRESET || e == ECONNREFUSED) {
+                clear_passive_reply_peer();
+                continue; /* Drain stale ICMP Port Unreachable error once & disarm closed peer */
+            }
+            if (e == EHOSTUNREACH || e == ENETUNREACH)
+                continue; /* Drain transient ICMP Host/Net Unreachable errors */
             return; /* EAGAIN / nothing pending */
         }
         if (n == 0)

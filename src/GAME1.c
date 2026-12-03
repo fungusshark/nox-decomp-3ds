@@ -13275,11 +13275,23 @@ void sub_40EA70()
 }
 
 #ifdef __3DS__
-/* Keep outgoing UDP payloads below the ~1472-byte 802.11/Ethernet MTU to avoid
- * IP fragmentation drops over 3DS 2.4 GHz Wi-Fi (original PC cap: 0x7F0 = 2032). */
+/* Keep outgoing Wi-Fi UDP payloads below the ~1472-byte 802.11/Ethernet MTU to avoid
+ * IP fragmentation drops over 3DS 2.4 GHz Wi-Fi, while keeping local Solo/Host
+ * loopback player 31 at the stock 0x7F0 (2,032 B) cap for 640x384 Quest rooms. */
 #define NOX_NET_MAX_PACKET_PAYLOAD 1400u
+static inline unsigned int nox_net_max_payload_for_slot(int slot)
+{
+  if ( (slot == 31 && sub_40A5C0(1)) || nox_3ds_net_get_mode() == NOX_3DS_NET_MODE_LOOPBACK )
+    return 0x7F0u;
+  return NOX_NET_MAX_PACKET_PAYLOAD;
+}
 #else
 #define NOX_NET_MAX_PACKET_PAYLOAD 0x7F0u
+static inline unsigned int nox_net_max_payload_for_slot(int slot)
+{
+  (void)slot;
+  return NOX_NET_MAX_PACKET_PAYLOAD;
+}
 #endif
 
 //----- (0040EAC0) --------------------------------------------------------
@@ -13287,18 +13299,19 @@ BOOL __cdecl sub_40EAC0(int a1, int a2, int a3)
 {
   int v3; // edi
   int v4; // ebx
+  unsigned int max_payload = nox_net_max_payload_for_slot(a1);
 
   if ( a2 == 1 )
   {
     v3 = a1;
     v4 = sub_420BD0(*(_DWORD *)&byte_5D4594[4 * a1 + 210164]);
-    if ( (unsigned int)(v4 + a3 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * a1 + 210292])) > NOX_NET_MAX_PACKET_PAYLOAD )
+    if ( (unsigned int)(v4 + a3 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * a1 + 210292])) > max_payload )
       return 0;
   }
   else
   {
     v3 = a1;
-    if ( (unsigned int)(a3 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * (a1 + 32 * a2) + 210036])) > NOX_NET_MAX_PACKET_PAYLOAD )
+    if ( (unsigned int)(a3 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * (a1 + 32 * a2) + 210036])) > max_payload )
       return 0;
   }
   return sub_420BC0(*(FILE **)&byte_5D4594[4 * (v3 + 32 * a2) + 210036]) < 512;
@@ -13313,7 +13326,7 @@ BOOL __cdecl sub_40EB60(int a1, int a2, int a3)
 
   v3 = (int *)&byte_5D4594[4 * (a1 + 32 * a2) + 210036];
   v4 = sub_420BD0(*v3);
-  if ( (unsigned int)(a3 + v4 + sub_4DFB20()) <= NOX_NET_MAX_PACKET_PAYLOAD )
+  if ( (unsigned int)(a3 + v4 + sub_4DFB20()) <= nox_net_max_payload_for_slot(a1) )
     result = sub_420BC0((FILE *)*v3) < 512;
   else
     result = 0;
@@ -13567,7 +13580,7 @@ BOOL __cdecl sub_40EEF0(int a1, int a2)
 {
   BOOL result; // eax
 
-  if ( (unsigned int)(a2 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * a1 + 210292])) <= NOX_NET_MAX_PACKET_PAYLOAD )
+  if ( (unsigned int)(a2 + sub_420BD0(*(_DWORD *)&byte_5D4594[4 * a1 + 210292])) <= nox_net_max_payload_for_slot(a1) )
     result = sub_420BC0(*(FILE **)&byte_5D4594[4 * a1 + 210292]) < 512;
   else
     result = 0;
@@ -13587,25 +13600,40 @@ int __cdecl sub_40EF40(int a1, const void *a2, int a3)
   // packet. Instead of fragmenting, we can instead send additional packets.
   if ( !sub_40EEF0(a1, a3) || !(v5 = sub_40EFA0(a1, a2, a3)) )
   {
-    char *buffer = &byte_5D4594[2052 * a1 + 10996];
+    char *buffer = (char *)&byte_5D4594[2052 * a1 + 10996];
+    _DWORD *head_node = v3 ? *(_DWORD **)v3 : NULL;
+    _DWORD *next_node = head_node ? (_DWORD *)head_node[3] : NULL;
     unsigned int len1, len2;
 
-    // The new update packet needs to have correct bytes at the
-    // beginning. Save the length of the first two queued datas so we
-    // can replay them.
-    len1 = **(DWORD **)v3; // head->len
-    len2 = *(DWORD *)*(*(DWORD **)v3 + 3); // head->next->len
+    if ( !head_node || !next_node )
+      return 0;
 
-    // Flush old data to network.
-    if (a1 == 31)
+    // The new update packet needs to have correct bytes at the
+    // beginning. Save the length of the first two queued nodes
+    // (node[1] = byte length, node[3] = next node) so we can replay them.
+    len1 = (unsigned int)head_node[1];
+    len2 = (unsigned int)next_node[1];
+    if ( len1 > 0x800u || len2 > (0x800u - len1) )
+      return 0;
+
+    // Flush old data to network and reset the stream staging offset cleanly.
+    if ( a1 == 31 )
+    {
       sub_494E90(a1);
+      sub_40F020(a1);
+    }
     else
-      sub_5528B0(*((DWORD *)sub_417090(a1) + 516) + 1, 0);
+    {
+      char *pinfo = sub_417090(a1);
+      if ( pinfo )
+        sub_5528B0(*((DWORD *)pinfo + 516) + 1, 0);
+      sub_40F020(a1);
+    }
 
     // Set buffer length and re-queue updates.
     *(DWORD *)(buffer + 0x800) = len1 + len2;
-    sub_420940(v3, buffer, len1, 1);
-    sub_420940(v3, buffer + len1, len2, 1);
+    sub_420940(v3, (int)buffer, (int)len1, 1);
+    sub_420940(v3, (int)(buffer + len1), (int)len2, 1);
 
     // Retry original allocation.
     v5 = sub_40EFA0(a1, a2, a3);
@@ -42309,6 +42337,9 @@ LABEL_19:
 
       if ( alloc_sz <= g_vbag_arena_size && *(_DWORD *)&byte_5D4594[787200] )
       {
+        uint32_t arena_base = (uint32_t)*(_DWORD *)&byte_5D4594[787200];
+        uint32_t cur_frame = (uint32_t)*(_DWORD *)&byte_5D4594[2598000];
+        uint32_t promotions = 0;
         if ( g_vbag_write_off + alloc_sz > g_vbag_arena_size )
         {
           while ( g_vbag_fifo_count > 0 && g_vbag_fifo[g_vbag_fifo_head].start >= g_vbag_write_off )
@@ -42325,6 +42356,39 @@ LABEL_19:
           vbag_fifo_entry_t *head = &g_vbag_fifo[g_vbag_fifo_head];
           if ( (head->start < end_off && head->end > g_vbag_write_off) || g_vbag_fifo_count >= VBAG_FIFO_CAP )
           {
+            if ( promotions < 2u
+              && alloc_sz <= (g_vbag_arena_size >> 2)
+              && g_vbag_fifo_count < VBAG_FIFO_CAP - 1u
+              && head->start >= g_vbag_write_off
+              && head->end > head->start
+              && head->end + alloc_sz <= g_vbag_arena_size )
+            {
+              uint32_t hsz = head->end - head->start;
+              _DWORD *hseg = (_DWORD *)(*(_DWORD *)&byte_5D4594[787148] + 36u * (uint32_t)head->seg_idx);
+              if ( hsz <= 32768u
+                && hseg[0] == (int)(arena_base + head->start)
+                && hseg[6] != -1
+                && (uint32_t)hseg[3] <= hsz
+                && (uint32_t)(cur_frame - (uint32_t)hseg[1]) <= 1u )
+              {
+                /* Promote in-place without memmove so live pointers held across
+                 * nested sub_42FB30 calls (e.g. sub_481900) stay valid and L1 is untouched. */
+                uint32_t hstart = head->start;
+                uint32_t hend = head->end;
+                uint16_t hseg_idx = head->seg_idx;
+                g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
+                --g_vbag_fifo_count;
+                uint32_t ptail = (g_vbag_fifo_head + g_vbag_fifo_count) & (VBAG_FIFO_CAP - 1u);
+                g_vbag_fifo[ptail].start = hstart;
+                g_vbag_fifo[ptail].end = hend;
+                g_vbag_fifo[ptail].seg_idx = hseg_idx;
+                ++g_vbag_fifo_count;
+                g_vbag_write_off = hend;
+                ++promotions;
+                end_off = g_vbag_write_off + alloc_sz;
+                continue;
+              }
+            }
             vbag_evict_seg(head->seg_idx);
             g_vbag_fifo_head = (g_vbag_fifo_head + 1u) & (VBAG_FIFO_CAP - 1u);
             --g_vbag_fifo_count;

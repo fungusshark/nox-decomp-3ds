@@ -9601,18 +9601,32 @@ _DWORD *__cdecl sub_45A160(_DWORD *a1)
 }
 
 #ifdef __3DS__
-/* L1-resident 1,024-slot open-addressed hash table (4 KB hot working set, fitting
- * cleanly inside Old 3DS's 16 KB L1 D-cache) for networked world drawables
- * (sub_45A6F0/sub_45A720), backed by a cold overflow array if a custom map ever
- * exceeds 768 simultaneous networked drawables. Never walks netcode==0 FX particles. */
-#define NOX_DRW_HT_CAP      1024u
-#define NOX_DRW_HT_MASK     (NOX_DRW_HT_CAP - 1u)
-#define NOX_DRW_HT_MAX_LOAD 768u
-#define NOX_DRW_OVF_CAP     4300u
-static _DWORD  *s_net_drw_ht[NOX_DRW_HT_CAP];
-static uint32_t s_net_drw_ht_cnt = 0;
-static _DWORD  *s_net_drw_ovf[NOX_DRW_OVF_CAP];
-static uint32_t s_net_drw_ovf_cnt = 0;
+/* Split client drawable hash tables:
+ * 1. s_net_drw_ht[1024] (4 KB L1-resident!) exclusively for dynamic non-extent
+ *    networked drawables (!(drw[28] & 0x20400000u), queried by sub_45A6F0) —
+ *    always <200 live entities in Solo/MP, keeping hot hero/monster/missile
+ *    lookups 100% inside Old 3DS's 16 KB L1 D-cache with zero overflow scans.
+ * 2. s_ext_drw_ht[8192] (16 KB compact 1-based slab-slot uint16_t open-addressed
+ *    table) exclusively for static-extent map props ((drw[28] & 0x20400000u) != 0,
+ *    inserted by sub_4ABDA0/sub_4AC020 and queried by sub_45A720) — giving O(1)
+ *    zero-overflow lookups for 3,000+ Quest map props without polluting L1. */
+#define NOX_DRW_HT_CAP       1024u
+#define NOX_DRW_HT_MASK      (NOX_DRW_HT_CAP - 1u)
+#define NOX_DRW_HT_MAX_LOAD  768u
+#define NOX_DRW_OVF_CAP      1024u
+#define NOX_EXT_DRW_HT_CAP   8192u
+#define NOX_EXT_DRW_HT_MASK  (NOX_EXT_DRW_HT_CAP - 1u)
+#define NOX_DRW_SLAB_STRIDE  528u
+
+static _DWORD   *s_net_drw_ht[NOX_DRW_HT_CAP];
+static uint32_t  s_net_drw_ht_cnt = 0;
+static _DWORD   *s_net_drw_ovf[NOX_DRW_OVF_CAP];
+static uint32_t  s_net_drw_ovf_cnt = 0;
+
+static uint16_t  s_ext_drw_ht[NOX_EXT_DRW_HT_CAP];
+static uintptr_t s_drw_slab_base = 0;
+static uint32_t  s_drw_slab_cap = 0;
+static uint32_t  s_ext_drw_has_non_slab = 0;
 
 static inline uint32_t nox_drw_ht_hash(int nc)
 {
@@ -9620,11 +9634,39 @@ static inline uint32_t nox_drw_ht_hash(int nc)
   return ((u ^ (u >> 16)) * 2654435761u) >> 22;
 }
 
+static inline uint32_t nox_ext_drw_ht_hash(int nc)
+{
+  uint32_t u = (uint32_t)nc;
+  return ((u ^ (u >> 16)) * 2654435761u) >> 19;
+}
+
+static inline uint32_t nox_drw_ptr_to_slot1(const _DWORD *drw)
+{
+  uintptr_t u = (uintptr_t)drw;
+  if ( !s_drw_slab_base || u < s_drw_slab_base )
+    return 0u;
+  uintptr_t diff = u - s_drw_slab_base;
+  if ( diff & 15u )
+    return 0u;
+  /* 528 = 16 * 33; 33 * 0x3E0F83E1 == 1 (mod 2^32) */
+  uint32_t idx = ((uint32_t)diff >> 4) * 0x3E0F83E1u;
+  if ( idx >= s_drw_slab_cap || s_drw_slab_base + (uintptr_t)NOX_DRW_SLAB_STRIDE * idx != u )
+    return 0u;
+  return idx + 1u;
+}
+
+static inline _DWORD *nox_drw_slot1_to_ptr(uint32_t slot1)
+{
+  return (_DWORD *)(s_drw_slab_base + (uintptr_t)NOX_DRW_SLAB_STRIDE * (slot1 - 1u));
+}
+
 static inline void nox_drw_cache_clear(void)
 {
   memset(s_net_drw_ht, 0, sizeof(s_net_drw_ht));
   s_net_drw_ht_cnt = 0;
   s_net_drw_ovf_cnt = 0;
+  memset(s_ext_drw_ht, 0, sizeof(s_ext_drw_ht));
+  s_ext_drw_has_non_slab = 0;
 }
 
 static inline void nox_drw_ht_put_primary(_DWORD *drw)
@@ -9646,6 +9688,31 @@ void nox_3ds_drw_net_insert(_DWORD *drw)
 {
   if ( !drw || !drw[32] )
     return;
+  if ( drw[28] & 0x20400000u )
+  {
+    uint32_t slot1 = nox_drw_ptr_to_slot1(drw);
+    if ( !slot1 )
+    {
+      s_ext_drw_has_non_slab = 1u;
+      return;
+    }
+    uint16_t s1 = (uint16_t)slot1;
+    uint32_t idx = nox_ext_drw_ht_hash((int)drw[32]);
+    for ( uint32_t step = 0; step < NOX_EXT_DRW_HT_CAP; ++step )
+    {
+      uint16_t cur = s_ext_drw_ht[idx];
+      if ( cur == s1 )
+        return;
+      if ( !cur )
+      {
+        s_ext_drw_ht[idx] = s1;
+        return;
+      }
+      idx = (idx + 1u) & NOX_EXT_DRW_HT_MASK;
+    }
+    s_ext_drw_has_non_slab = 1u;
+    return;
+  }
   uint32_t idx = nox_drw_ht_hash((int)drw[32]);
   for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
   {
@@ -9677,6 +9744,43 @@ static inline void nox_drw_cache_evict(_DWORD *drw)
 {
   if ( !drw || !drw[32] )
     return;
+  if ( drw[28] & 0x20400000u )
+  {
+    uint32_t slot1 = nox_drw_ptr_to_slot1(drw);
+    if ( !slot1 )
+      return;
+    uint16_t s1 = (uint16_t)slot1;
+    uint32_t i = nox_ext_drw_ht_hash((int)drw[32]);
+    for ( uint32_t step = 0; step < NOX_EXT_DRW_HT_CAP; ++step )
+    {
+      uint16_t cur = s_ext_drw_ht[i];
+      if ( !cur )
+        return;
+      if ( cur == s1 )
+      {
+        uint32_t j = i;
+        for ( uint32_t shift_step = 1; shift_step < NOX_EXT_DRW_HT_CAP; ++shift_step )
+        {
+          j = (j + 1u) & NOX_EXT_DRW_HT_MASK;
+          uint16_t cand_s1 = s_ext_drw_ht[j];
+          if ( !cand_s1 )
+            break;
+          _DWORD *cand = nox_drw_slot1_to_ptr((uint32_t)cand_s1);
+          uint32_t k = nox_ext_drw_ht_hash((int)cand[32]);
+          /* Move cand_s1 back to i if k does NOT cyclically lie in (i, j] */
+          if ( ((j - k) & NOX_EXT_DRW_HT_MASK) >= ((j - i) & NOX_EXT_DRW_HT_MASK) )
+          {
+            s_ext_drw_ht[i] = cand_s1;
+            i = j;
+          }
+        }
+        s_ext_drw_ht[i] = 0u;
+        return;
+      }
+      i = (i + 1u) & NOX_EXT_DRW_HT_MASK;
+    }
+    return;
+  }
   uint32_t i = nox_drw_ht_hash((int)drw[32]);
   for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
   {
@@ -9726,6 +9830,16 @@ BOOL __cdecl sub_45A1D0(int a1)
   *(_DWORD *)&byte_5D4594[1046592] = (int)res;
 #ifdef __3DS__
   nox_drw_cache_clear();
+  if ( res && a1 > 0 && a1 <= 65534 )
+  {
+    s_drw_slab_base = (uintptr_t)((const uint32_t *)res)[29] + 16u;
+    s_drw_slab_cap = (uint32_t)a1;
+  }
+  else
+  {
+    s_drw_slab_base = 0;
+    s_drw_slab_cap = 0;
+  }
 #endif
   return res != 0;
 }
@@ -9735,6 +9849,8 @@ int sub_45A200()
 {
 #ifdef __3DS__
   nox_drw_cache_clear();
+  s_drw_slab_base = 0;
+  s_drw_slab_cap = 0;
 #endif
   sub_414100(*(LPVOID *)&byte_5D4594[1046592]);
   *(_DWORD *)&byte_5D4594[1046592] = 0;
@@ -10037,28 +10153,21 @@ _DWORD *__cdecl sub_45A720(int a1)
   if ( !result )
     return 0;
 #ifdef __3DS__
-  if ( a1 )
+  if ( a1 && __builtin_expect(s_drw_slab_base != 0, 1) )
   {
-    uint32_t idx = nox_drw_ht_hash(a1);
-    for ( uint32_t step = 0; step < NOX_DRW_HT_CAP; ++step )
+    uint32_t idx = nox_ext_drw_ht_hash(a1);
+    for ( uint32_t step = 0; step < NOX_EXT_DRW_HT_CAP; ++step )
     {
-      _DWORD *cand = s_net_drw_ht[idx];
-      if ( !cand )
+      uint16_t slot1 = s_ext_drw_ht[idx];
+      if ( !slot1 )
         break;
+      _DWORD *cand = nox_drw_slot1_to_ptr((uint32_t)slot1);
       if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
         return cand;
-      idx = (idx + 1u) & NOX_DRW_HT_MASK;
+      idx = (idx + 1u) & NOX_EXT_DRW_HT_MASK;
     }
-    if ( __builtin_expect(s_net_drw_ovf_cnt != 0, 0) )
-    {
-      for ( uint32_t k = 0; k < s_net_drw_ovf_cnt; ++k )
-      {
-        _DWORD *cand = s_net_drw_ovf[k];
-        if ( (int)cand[32] == a1 && (cand[28] & 0x20400000) )
-          return cand;
-      }
-    }
-    return 0;
+    if ( __builtin_expect(!s_ext_drw_has_non_slab, 1) )
+      return 0;
   }
 #endif
   while ( !(result[28] & 0x20400000) || result[32] != a1 )
@@ -51684,6 +51793,7 @@ int __cdecl sub_48EA70__abi_raw(int a1, unsigned int a2, int a3)
     switch ( (unsigned __int8)v375 )
     {
       case 0x21u:
+        ++v3;
         goto LABEL_1184;
       case 0x27u:
       case 0x28u:
