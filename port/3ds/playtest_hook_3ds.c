@@ -220,6 +220,7 @@ static uint32_t   g_tick;
 static uint32_t   g_seq;
 static bool       g_send_err_logged;
 static uint32_t   g_next_pub_ms;      /* #48 publish-rate floor deadline */
+static bool       g_have_pub_deadline; /* #48: g_next_pub_ms valid (else publish now) */
 static uint32_t   g_pub_trimmed;      /* #48: packets trimmed / dropped for max_dgram */
 static uint32_t   g_pub_dropped;
 static bool       g_trim_logged;
@@ -307,6 +308,17 @@ static void vec_from_orient(uint8_t o, float *dx, float *dy)
 
 /* ---- config ------------------------------------------------------------ */
 static bool cfg_bool(const char *v) { return v[0] == '1' || v[0] == 'y' || v[0] == 'Y' || v[0] == 't' || v[0] == 'T'; }
+/* #48: whole-value decimal parse; false (caller keeps its default) for an
+ * empty or non-numeric value such as "max_dgram=abc" or "max_dgram=12x". */
+static bool cfg_long(const char *v, long *out)
+{
+    char *end;
+    long n = strtol(v, &end, 10);
+    if (end == v || *end != '\0')
+        return false;
+    *out = n;
+    return true;
+}
 
 static bool load_cfg(void)
 {
@@ -390,13 +402,20 @@ static bool load_cfg(void)
             long n = strtol(v, NULL, 10);
             if (n >= 0 && n <= (long)NOX_PT_MAX_OBJECTS) g_cfg.max_objects = (uint32_t)n;
         } else if (!strcmp(k, "max_dgram")) {
-            long n = strtol(v, NULL, 10);
-            if (n < (long)PT_MAX_DGRAM_MIN) n = PT_MAX_DGRAM_MIN;
-            if (n > (long)PT_MAX_DGRAM_MAX) n = PT_MAX_DGRAM_MAX;
-            g_cfg.max_dgram = (uint32_t)n;
+            /* Unparsable value keeps the default; valid numbers are clamped. */
+            long n;
+            if (cfg_long(v, &n)) {
+                if (n < (long)PT_MAX_DGRAM_MIN) n = PT_MAX_DGRAM_MIN;
+                if (n > (long)PT_MAX_DGRAM_MAX) n = PT_MAX_DGRAM_MAX;
+                g_cfg.max_dgram = (uint32_t)n;
+            }
         } else if (!strcmp(k, "min_publish_ms")) {
-            long n = strtol(v, NULL, 10);
-            if (n >= 0 && n <= (long)PT_MIN_PUBLISH_MS_MAX) g_cfg.min_publish_ms = (uint32_t)n;
+            long n;
+            if (cfg_long(v, &n)) {
+                if (n < 0) n = 0;
+                if (n > (long)PT_MIN_PUBLISH_MS_MAX) n = PT_MIN_PUBLISH_MS_MAX;
+                g_cfg.min_publish_ms = (uint32_t)n;
+            }
         } else if (!strcmp(k, "commands")) {
             g_cfg.commands = cfg_bool(v);
         } else if (!strcmp(k, "clip_viewport")) {
@@ -1750,19 +1769,27 @@ void nox_pt_frame(void)
     if (g_cfg.host_ip_be == 0 && !g_have_reply_addr) {
         /* Passive mode with no active listener lease: pay 0.0 ms spatial-grid / socket cost. */
         g_n_prev = 0;
+        g_have_pub_deadline = false;  /* #48: no stale deadline across a long idle gap */
         pt_mtrk_reset(g_mtrk, PT_MTRK_SLOTS);
         return;
     }
     /* #48 publish-rate floor: at most one publish per min_publish_ms on
      * average (deadline advances by min_publish_ms per publish, so jittery
      * frames at exactly the cap rate are not halved; after a stall it
-     * restarts from now + min/2, so the shortest gap is min/2). */
-    bool rate_ok = g_cfg.min_publish_ms == 0u || (int32_t)(now_ms - g_next_pub_ms) >= 0;
+     * restarts from now + min/2, so the shortest gap is min/2). The first
+     * publish (no deadline yet) goes out at once and seeds the deadline from
+     * now_ms, so the signed-difference compare is wrap-safe at any uptime. */
+    bool rate_ok = g_cfg.min_publish_ms == 0u || !g_have_pub_deadline ||
+                   (int32_t)(now_ms - g_next_pub_ms) >= 0;
     if ((g_tick % g_cfg.every) == 0 && rate_ok) {
         if (g_cfg.min_publish_ms) {
-            uint32_t next = g_next_pub_ms + g_cfg.min_publish_ms;
             uint32_t floor_ms = now_ms + g_cfg.min_publish_ms / 2u;
+            uint32_t next = g_have_pub_deadline ? g_next_pub_ms + g_cfg.min_publish_ms
+                                                : now_ms + g_cfg.min_publish_ms;
             g_next_pub_ms = (int32_t)(floor_ms - next) > 0 ? floor_ms : next;
+            g_have_pub_deadline = true;
+        } else {
+            g_have_pub_deadline = false;
         }
         /* MP without opt-in: header + local player only. In MP the viewport
          * and visibility clip is forced on regardless of cfg. */
@@ -1782,6 +1809,7 @@ void nox_pt_shutdown(void)
     close_sock();
     g_have_reply_addr = false;
     g_reply_until_ms = 0u;
+    g_have_pub_deadline = false;
     g_pt_state = PT_DISABLED;
     pt_gate_reset(&g_gate);
 }
