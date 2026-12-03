@@ -47014,6 +47014,10 @@ int sub_435F60()
 int sub_435F80()
 {
   int2 *v0; // esi
+#ifdef __3DS__
+  /* Issue #49: gameplay client frame callback ([816396]); its whole runtime is in Drw. */
+  NOX_3DS_DRW_LAP_BEGIN(t3ds_lap);
+#endif
 
   v0 = sub_4309F0();
   if ( sub_446180() )
@@ -47055,7 +47059,13 @@ int sub_435F80()
   sub_421B80();
   if ( sub_43C700() )
     sub_4357A0();
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_CLI); /* client update before the world draw */
+  sub_436100();                               /* world draw: laps itself (sub_475810) */
+  NOX_3DS_DRW_SKIP(t3ds_lap);
+#else
   sub_436100();
+#endif
   sub_49BB40();
   sub_49BA70();
   if ( sub_409F40(4096) )
@@ -47068,6 +47078,9 @@ int sub_435F80()
     sub_49B7A0();
   }
   sub_49B6E0();
+#ifdef __3DS__
+  NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_CLI); /* client update tail after the world draw */
+#endif
   return *(_DWORD *)&byte_587000[85720];
 }
 // 435F91: variable 'v1' is possibly undefined
@@ -47200,6 +47213,7 @@ int sub_436100()
       bool v3ds_prev_top = nox_3ds_is_top_render_active();
       nox_3ds_set_top_render_active(true);
       sub_475810((int *)&byte_5D4594[811068]);
+      NOX_3DS_DRW_LAP_BEGIN(t3ds_lap); /* Issue #49: top overlays after the world draw */
       sub_4738E0();
       if ( !*(_DWORD *)&byte_5D4594[1556112] )
       {
@@ -47211,6 +47225,7 @@ int sub_436100()
         if ( mp_bar && !(*(_DWORD *)(mp_bar + 4) & 0x10) )
           sub_471C00(mp_bar);
       }
+      NOX_3DS_DRW_LAP(t3ds_lap, NOX_3DS_DRW_OVL);
       nox_3ds_set_top_render_active(v3ds_prev_top);
       nox_3ds_swbuf_select(v3ds_prev);
 #else
@@ -54022,6 +54037,9 @@ LABEL_24:
           }
           {
             uint64_t t_bot_end = nox_3ds_get_perf_counter();
+            /* Issue #49: mainloop top pass before present (sub_437180, sub_437250,
+             * sub_431720 screen particles, aim cursor / world tooltip) -> Drw:ovl */
+            nox_3ds_perf_drw_add(NOX_3DS_DRW_OVL, t_cnv0 - t_wld0);
             nox_3ds_perf_note_subphases(
               t3ds_sim_ticks,
               t3ds_drw_ticks + (t_cnv0 - t_wld0),

@@ -437,12 +437,34 @@ static size_t   s_perf_log_len = 0;
 static bool     s_perf_log_started = false;
 static uint32_t s_perf_last_sample_ms = 0;
 static uint32_t s_perf_last_flush_ms = 0;
+/* perf.log is opt-in: always on in NOX_PLAYTEST_HOOK (dev) builds, otherwise only
+ * if NOX_3DS_DATA_ROOT/perf.flag exists. Resolved lazily on the first sample
+ * (one stat()): -1 = not checked yet, 0 = off, 1 = on. The on-screen perf HUD
+ * does not depend on this. */
+static int      s_perf_log_enabled = -1;
+/* Longest nox_3ds_perf_log_flush() (ms x10) since the previous logged line,
+ * reported as flush_ms= on the next line (clamped to 6553.5 ms). */
+static uint32_t s_perf_flush_max_x10 = 0;
+
+static bool nox_3ds_perf_log_enabled(void)
+{
+    if (s_perf_log_enabled < 0) {
+#ifdef NOX_PLAYTEST_HOOK
+        s_perf_log_enabled = 1;
+#else
+        struct stat st;
+        s_perf_log_enabled = stat(NOX_3DS_DATA_ROOT "/perf.flag", &st) == 0 ? 1 : 0;
+#endif
+    }
+    return s_perf_log_enabled > 0;
+}
 
 void nox_3ds_perf_log_flush(void)
 {
-    if (s_perf_log_len == 0)
+    if (s_perf_log_enabled <= 0 || s_perf_log_len == 0)
         return;
 
+    uint64_t t0 = svcGetSystemTick();
     const char *mode = s_perf_log_started ? "a" : "w";
     FILE *f = fopen(NOX_3DS_DATA_ROOT "/perf.log", mode);
     if (f) {
@@ -453,10 +475,18 @@ void nox_3ds_perf_log_flush(void)
     }
     s_perf_log_len = 0;
     s_perf_last_flush_ms = nox_3ds_get_ticks_ms();
+
+    uint64_t x10 = (svcGetSystemTick() - t0) * 10000u / (uint64_t)SYSCLOCK_ARM11;
+    if (x10 > 65535u)
+        x10 = 65535u;
+    if ((uint32_t)x10 > s_perf_flush_max_x10)
+        s_perf_flush_max_x10 = (uint32_t)x10;
 }
 
 void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
 {
+    if (!nox_3ds_perf_log_enabled())
+        return;
     if (!snap || !snap->valid)
         return;
 
@@ -467,7 +497,7 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
     if (s_perf_last_flush_ms == 0)
         s_perf_last_flush_ms = now_ms;
 
-    char line[160];
+    char line[384];
     int n = snprintf(line, sizeof(line),
                      "[%ums] fps=%u.%u cpu=%u.%ums gpu=%u.%ums sim=%u.%ums drw=%u.%ums cnv=%u.%ums bot=%u.%ums vp=%u tex=%u\n",
                      (unsigned)now_ms,
@@ -483,6 +513,44 @@ void nox_3ds_perf_log_sample(const nox_3ds_perf_snapshot_t *snap)
         return;
     if ((size_t)n >= sizeof(line))
         n = (int)(sizeof(line) - 1u);
+
+    /* Issue #49: append split-timer key=value pairs after the legacy fields (legacy order
+     * unchanged so existing parsers keep working). d_* sum to drw; c_* sum to cnv.
+     * flush_ms= (SD write time of perf.log itself) is last. Worst case (every field
+     * at its type max) is 360 B incl. '\n', inside line[384]. */
+    if (n > 0 && line[n - 1] == '\n')
+        --n;
+    {
+        static const char *const k_drw_keys[NOX_3DS_DRW_COUNT] = {
+            "d_cli", "d_vis", "d_lit", "d_flr", "d_occ",
+            "d_wal", "d_obj", "d_fx", "d_ovl", "d_oth"
+        };
+        for (unsigned p = 0; p < (unsigned)NOX_3DS_DRW_COUNT && (size_t)n < sizeof(line); ++p) {
+            int m = snprintf(line + n, sizeof(line) - (size_t)n, " %s=%u.%ums", k_drw_keys[p],
+                             (unsigned)(snap->drw_sub_ms_x10[p] / 10u),
+                             (unsigned)(snap->drw_sub_ms_x10[p] % 10u));
+            if (m > 0)
+                n += m;
+        }
+        if ((size_t)n < sizeof(line)) {
+            int m = snprintf(line + n, sizeof(line) - (size_t)n,
+                             " c_eng=%u.%ums c_prep=%u.%ums c_gx=%u.%ums aud=%u.%ums a_pump=%u.%ums"
+                             " flush_ms=%u.%u\n",
+                             (unsigned)(snap->cnv_eng_ms_x10 / 10u), (unsigned)(snap->cnv_eng_ms_x10 % 10u),
+                             (unsigned)(snap->cnv_prep_ms_x10 / 10u), (unsigned)(snap->cnv_prep_ms_x10 % 10u),
+                             (unsigned)(snap->cnv_gx_ms_x10 / 10u), (unsigned)(snap->cnv_gx_ms_x10 % 10u),
+                             (unsigned)(snap->aud_ms_x10 / 10u), (unsigned)(snap->aud_ms_x10 % 10u),
+                             (unsigned)(snap->aud_pump_ms_x10 / 10u), (unsigned)(snap->aud_pump_ms_x10 % 10u),
+                             (unsigned)(s_perf_flush_max_x10 / 10u), (unsigned)(s_perf_flush_max_x10 % 10u));
+            if (m > 0)
+                n += m;
+        }
+        s_perf_flush_max_x10 = 0;
+        if ((size_t)n >= sizeof(line)) {
+            n = (int)(sizeof(line) - 1u);
+            line[n - 1] = '\n';
+        }
+    }
 
     if (s_perf_log_len + (size_t)n >= sizeof(s_perf_log_buf)) {
         nox_3ds_perf_log_flush();

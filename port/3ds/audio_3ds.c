@@ -1485,8 +1485,14 @@ DXDEC void AILCALL AIL_serve(void)
 
     /* OpenNox PR #376: Dispatch all Miles timers synchronously on the main thread,
      * then pump all 24 ndsp channels to refill wave buffers and fire EOB/EOS callbacks. */
+    /* Issue #49: account AIL_serve() Core 0 time as its own perf bucket (it runs from
+     * sub_4453A0 before the Sim callback, so it was previously outside Sim/Drw/Cnv/Bot). */
+    u64 t_serve0 = svcGetSystemTick();
     dispatch_timers_sync();
+    u64 t_pump0 = svcGetSystemTick();
     nox_3ds_audio_pump();
+    u64 t_serve1 = svcGetSystemTick();
+    nox_3ds_perf_note_audio(t_serve1 - t_serve0, t_serve1 - t_pump0);
 
     g_in_serve = false;
 }
